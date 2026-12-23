@@ -318,10 +318,12 @@ export function useTeams(me: string) {
   const saving = useRef(new Set<string>())
   const reloadAfterSave = useRef(false)
   const saves = useRef(0) // finished saves; a load that straddles one read a stale server copy
+  const loads = useRef(0) // only the newest load applies
   const [retry, setRetry] = useState(0)
 
   const load = useCallback(async (): Promise<void> => {
     const seen = saves.current
+    const run = ++loads.current
     const [{ data, error }, who] = await Promise.all([
       supabase.from('teams').select('id, name, color, data, updated_at, team_members(email, role)').order('updated_at'),
       supabase.rpc('member_profiles'), // name + photo from the Silus profile; see supabase/member_profiles.sql
@@ -330,6 +332,7 @@ export function useTeams(me: string) {
     if (who.error) console.error(who.error)
     const profiles: Profiles = new Map((who.data ?? []).map((p: { email: string; name: string | null; photo: string | null }) => [p.email, p]))
     const rows = data as TeamRow[]
+    if (run !== loads.current) return
     if (saves.current !== seen) return load()
     // Bases are read once, out here: React may run the updater twice, and a second run that saw the
     // new server copy as its base would take this tab's stale copy for an edit and save it back over it.
@@ -352,8 +355,16 @@ export function useTeams(me: string) {
     const ch = supabase.channel('teams')
       .on('postgres_changes', { event: '*', schema: 'prism', table: 'teams' }, load)
       .on('postgres_changes', { event: '*', schema: 'prism', table: 'team_members' }, load)
-      .subscribe()
-    return () => { supabase.removeChannel(ch) }
+      // Events sent while the socket was down are not replayed: fetch again on every (re)join and on return to the tab.
+      .subscribe(status => { if (status === 'SUBSCRIBED') load() })
+    const back = () => { if (document.visibilityState === 'visible') load() }
+    document.addEventListener('visibilitychange', back)
+    window.addEventListener('online', back)
+    return () => {
+      supabase.removeChannel(ch)
+      document.removeEventListener('visibilitychange', back)
+      window.removeEventListener('online', back)
+    }
   }, [load])
 
   useEffect(() => {
