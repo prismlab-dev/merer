@@ -2,7 +2,7 @@ import { useCallback, useEffect, useReducer, useRef, useState } from 'react'
 import { supabase } from './auth'
 import {
   type Automation, type Note, type Person, type Project, type SavedView, type Task,
-  addDays, blankTask, diffDays, isDone, matches, moveWhen, nextDate, resetStatus, span, today, uid,
+  addDays, blankTask, diffDays, fixWhen, isDone, matches, moveWhen, nextDate, resetStatus, span, today, uid,
 } from './lib'
 
 export interface State {
@@ -191,7 +191,7 @@ export function reducer(s: State, a: Action): State {
 // Delegating only happens inside teams, so personal data drops any old example people and assignees.
 const withDefaults = (raw: Partial<State>): State => {
   const s = { ...seed(), notes: [], ...raw, people: [], toast: null }
-  return { ...s, tasks: s.tasks.map(t => (t.assignees.length ? { ...t, assignees: [] } : t)) }
+  return { ...s, tasks: fixWhen(s.tasks).map(t => (t.assignees.length ? { ...t, assignees: [] } : t)) }
 }
 
 // Local cache per account renders instantly; Supabase (prism.state) is the source of truth.
@@ -293,7 +293,7 @@ type Profiles = Map<string, { name: string | null; photo: string | null }>
 const toTeam = (r: TeamRow, profiles: Profiles): Team => ({
   id: r.id, name: r.name, color: r.color, members: r.team_members,
   data: {
-    tasks: r.data.tasks ?? [], projects: r.data.projects ?? [], automations: r.data.automations ?? [], tagColors: r.data.tagColors, views: r.data.views, notes: [], toast: null,
+    tasks: fixWhen(r.data.tasks ?? []), projects: r.data.projects ?? [], automations: r.data.automations ?? [], tagColors: r.data.tagColors, views: r.data.views, notes: [], toast: null,
     people: r.team_members.map(m => {
       const p = profiles.get(m.email)
       return { id: m.email, name: p?.name || m.email.split('@')[0], photo: p?.photo ?? undefined }
