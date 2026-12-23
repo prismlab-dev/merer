@@ -73,19 +73,12 @@ export function NotesView({ ctx, focus }: { ctx: Ctx; focus?: string }) {
 }
 
 /** Home widget: pinned slips, read-only; click opens the notes page. */
-export function NotesWidget({ ctx, onOpen }: { ctx: Ctx; onOpen: (id?: string) => void }) {
+export function NotesWidget({ ctx, onOpen }: { ctx: Ctx; onOpen: (id: string) => void }) {
   const pinned = ctx.state.notes.filter(n => n.pinned).slice(0, 4)
+  if (!pinned.length) return null
   return (
-    <section>
-      {pinned.length ? (
-        <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-1">
-          {pinned.map(n => <Slip key={n.id} note={n} ctx={ctx} compact onOpen={() => onOpen(n.id)} />)}
-        </div>
-      ) : (
-        <button type="button" onClick={() => onOpen()} className="w-full rounded-2xl border border-dashed border-white/15 py-6 text-sm text-white/45 hover:text-white">
-          Fixe uma anotação para vê-la aqui.
-        </button>
-      )}
+    <section className="grid gap-3 sm:grid-cols-2 xl:grid-cols-1">
+      {pinned.map(n => <Slip key={n.id} note={n} ctx={ctx} compact onOpen={() => onOpen(n.id)} />)}
     </section>
   )
 }

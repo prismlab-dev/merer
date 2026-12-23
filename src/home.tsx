@@ -172,7 +172,7 @@ export function HomeView({ ctx, go }: { ctx: Ctx; go: (v: View) => void }) {
       </header>
 
       <div className="grid grid-cols-1 items-start gap-3 lg:grid-cols-[minmax(0,780px)_auto] lg:justify-between">
-        <div className="grid grid-cols-1 items-start gap-3 lg:order-2 lg:w-[340px] xl:w-auto xl:grid-cols-[240px_340px]">
+        <div className={`grid grid-cols-1 items-start gap-3 lg:order-2 lg:w-[340px] xl:w-auto ${state.notes.some(n => n.pinned) ? 'xl:grid-cols-[240px_340px]' : 'xl:grid-cols-[340px]'}`}>
         <NotesWidget ctx={ctx} onOpen={id => go({ kind: 'notes', focus: id })} />
         <aside className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-1">
         <Card i={3} title="Produtividade" icon="trend" color={PALETTE.iris}>
