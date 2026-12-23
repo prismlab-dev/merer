@@ -1,16 +1,14 @@
 import { useLayoutEffect, useRef, useState, type Dispatch, type KeyboardEvent, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import {
-  type Priority, type QuickKind, type Task, quickKind, type When, blankTask, blockers, diffDays, fmtDay, fmtDuration, isDone, parseQuick, quickTokens, span, stepStatus, today,
+  type Priority, type QuickKind, type Task, quickKind, blankTask, blockers, diffDays, fmtDay, fmtDuration, fmtWhen, isDone, parseQuick, quickTokens, span, stepStatus, today,
 } from './lib'
 import type { Action, State } from './store'
 import { DateField, Select, Tip } from './controls'
 import { Sortable, useDrag, useRow } from './sortable'
-import { Avatar, Icon, Meta, PALETTE, projectIcon, PRIORITY, StatusGlyph, btnGhost, btnPrimary, colorFor, priorityOptions, tint, WhenLabel, type IconName } from './ui'
+import { Avatar, Icon, PALETTE, projectIcon, PRIORITY, StatusGlyph, btnGhost, btnPrimary, colorFor, priorityOptions, tint, WhenLabel, type IconName } from './ui'
 
 export interface Ctx { state: State; dispatch: Dispatch<Action>; open: (id: string) => void; wide?: boolean; oneTeam?: boolean; only?: Set<string> } // wide: your space plus your teams' tasks, whoever does them (saved views); only: the subtasks a saved view nests under their parent
-
-const WHEN_ICON: Record<When['kind'], IconName> = { date: 'calendar', time: 'clock', slot: 'clock', window: 'window' }
 
 export function GlyphButton({ task, ctx, size }: { task: Task; ctx: Ctx; size?: number }) {
   const waiting = blockers(task, ctx.state.tasks)
@@ -29,9 +27,9 @@ export function GlyphButton({ task, ctx, size }: { task: Task; ctx: Ctx; size?: 
   )
 }
 
-export function TaskRow({ task, ctx, showProject, depth = 0, drag, branch, small, lit }: {
+export function TaskRow({ task, ctx, showProject, depth = 0, drag, branch, small, lit, inParent }: {
   task: Task; ctx: Ctx; showProject?: boolean; depth?: number; drag?: ReturnType<typeof useRow>['handle']
-  branch?: 'mid' | 'last'; small?: boolean; lit?: boolean
+  branch?: 'mid' | 'last'; small?: boolean; lit?: boolean; inParent?: boolean
 }) {
   const { state } = ctx
   const t = today()
@@ -39,96 +37,98 @@ export function TaskRow({ task, ctx, showProject, depth = 0, drag, branch, small
   const day = task.when && span(task.when)[0]
   // Cross-project lists (showProject) nest only subtasks sharing the parent's day; dated-apart ones show on their own day.
   const subs = state.tasks.filter(x => x.parentId === task.id && (!ctx.only || ctx.only.has(x.id)) && (!showProject || !x.when || span(x.when)[0] === day))
-  const parent = depth === 0 && task.parentId ? state.tasks.find(x => x.id === task.parentId) : undefined
+  const parent = depth === 0 && !inParent && task.parentId ? state.tasks.find(x => x.id === task.parentId) : undefined
   const waiting = blockers(task, state.tasks)
   const project = state.projects.find(p => p.id === task.projectId)
   const nested = depth === 0 && subs.length > 0 && (!showProject || task.status.kind === 'subtasks')
   // A parent that only finishes through its subtasks steps back: the children are the real work.
   const rollup = nested && task.status.kind === 'subtasks'
-  const compact = small || rollup
-  const subsDone = subs.filter(x => isDone(x.status)).length
   const rail = lit ? 'border-iris' : 'border-line'
   const inTeam = state.people.length > 0 && !ctx.wide
   const people = task.assignees.map(id => state.people.find(p => p.id === id)).filter(p => !!p)
+  const team = depth === 0 && !ctx.oneTeam ? project?.team : undefined
 
-  const meta: ReactNode[] = []
-  if (parent) meta.push(<Meta key="pa" icon="subtasks"><span className="max-w-40 truncate">{parent.title}</span></Meta>)
-  if (waiting.length && !done) meta.push(<Meta key="b" icon="clock" tone="amber"><span className="truncate">Aguardando {waiting[0].title}</span>{waiting.length > 1 && <span className="shrink-0">&nbsp;+{waiting.length - 1}</span>}</Meta>)
-  if (task.status.kind === 'progress' && !done) meta.push(<Meta key="p" tone="emerald">{task.status.value}%</Meta>)
-  if (task.status.kind === 'stages') meta.push(<Meta key="s">{task.status.stages[task.status.current]} · {task.status.current}/{task.status.stages.length - 1}</Meta>)
+  const slack = task.deadline ? diffDays(t, task.deadline) : null
+  const deadline = slack === null ? null : {
+    text: slack < 0 && !done ? `venceu há ${-slack}d` : `prazo ${fmtDay(task.deadline!).toLowerCase()}`,
+    tone: done ? '' : slack <= 1 ? 'text-coral' : slack <= 3 ? 'text-saffron' : '',
+  }
+  // The date column: when to do it, else the deadline.
+  let date: { node: ReactNode; tone: string; title?: string } | null = null
   if (task.when) {
     const [s, e] = span(task.when)
-    const tone = e < t ? 'rose' : task.when.kind === 'window' && s <= t ? 'sky' : s === t ? 'emerald' : 'muted'
-    meta.push(<Meta key="w" icon={WHEN_ICON[task.when.kind]} tone={done ? 'muted' : tone}>
-      <WhenLabel w={task.when} />{task.recurrence && <Icon name="repeat" className="ml-0.5 size-3" />}
-    </Meta>)
-  }
-  if (task.deadline) {
-    const n = diffDays(t, task.deadline)
-    const tone = done ? 'muted' : n < 0 || n <= 1 ? 'rose' : n <= 3 ? 'amber' : 'muted'
-    meta.push(<Meta key="d" icon="deadline" tone={tone} title="Prazo final">
-      {n < 0 ? `Venceu há ${-n}d` : fmtDay(task.deadline)}
-    </Meta>)
-  }
-  if (task.durationMin) meta.push(<Meta key="du" icon="duration">{fmtDuration(task.durationMin)}</Meta>)
-  if (subs.length && !rollup) meta.push(<Meta key="sub" icon="subtasks">{subsDone}/{subs.length}</Meta>)
-  // Tags sit as small color blocks side by side; hovering one slides it open to its name.
-  if (task.tags.length) meta.push(<span key="tags" className="inline-flex items-center gap-1">{task.tags.map(tag => <TagChip key={tag} tag={tag} color={colorFor(tag, task.projectId)} />)}</span>)
+    const late = done ? 0 : diffDays(e, t)
+    date = {
+      node: late > 0 ? (late === 1 ? 'Ontem' : `há ${late} dias`) : <WhenLabel w={task.when} />,
+      tone: done ? '' : late > 0 ? 'text-coral' : task.when.kind === 'window' && s <= t ? 'text-azure' : s === t ? 'text-lagoon' : '',
+      title: late > 0 ? fmtWhen(task.when) : undefined,
+    }
+  } else if (deadline) date = { node: deadline.text, tone: deadline.tone }
 
-  const metaLine = meta.length > 0 && <div className={`${compact ? 'mt-0.5' : 'mt-1'} flex flex-wrap items-center gap-x-3 gap-y-1`}>{meta}</div>
-  // Narrow rows (board cards): the project gets the last line instead of eating the title's width on the right.
-  const projectLine = showProject && project && <div className={`${compact ? 'mt-0.5' : 'mt-1'} flex min-w-0 @lg/row:hidden`}><Meta icon={projectIcon(project, inTeam)} color={project.color}><span className="truncate">{project.name}</span></Meta></div>
+  const facts: ReactNode[] = []
+  if (task.ghostOf) facts.push(<span key="g">repetição</span>)
+  if (parent) facts.push(<span key="pa" className="max-w-40 truncate">de {parent.title}</span>)
+  if (waiting.length && !done) facts.push(<span key="b" className="max-w-56 truncate text-saffron">Aguardando {waiting[0].title}{waiting.length > 1 && ` +${waiting.length - 1}`}</span>)
+  if (task.status.kind === 'progress' && !done) facts.push(<span key="p">{task.status.value}%</span>)
+  if (task.status.kind === 'stages') facts.push(<span key="s" className="max-w-32 truncate">{task.status.stages[task.status.current]}</span>)
+  if (subs.length) facts.push(<span key="sub">{subs.filter(x => isDone(x.status)).length} de {subs.length}</span>)
+  if (task.when && deadline) facts.push(<span key="d" className={deadline.tone}>{deadline.text}</span>)
+  // Pills sit closer together than the text facts. Two tags by name; the rest are counted and named on hover.
+  if (team || task.tags.length) facts.push(<span key="pills" className="flex min-w-0 flex-wrap items-center gap-1 @xl/row:flex-nowrap">
+    {team && <TeamBadge team={team} label={ctx.wide ? `Do time ${team.name}` : undefined} />}
+    {task.tags.slice(0, 2).map(tag => <TagChip key={tag} tag={tag} color={colorFor(tag, task.projectId)} />)}
+    {task.tags.length > 2 && <span title={task.tags.slice(2).join(', ')}>+{task.tags.length - 2}</span>}
+  </span>)
+
+  const place = depth === 0 ? project : undefined // subtasks keep the column, their project is the parent's
+  const hasMeta = !!(date || facts.length || people.length || (showProject && place))
+  const sub = small || depth > 0
 
   return (
     <>
       <div role="button" tabIndex={0} onClick={() => ctx.open(task.id)} onKeyDown={e => e.key === 'Enter' && ctx.open(task.id)}
         {...drag} style={{ paddingLeft: 8 + depth * 28 }}
-        className={`@container/row group relative flex cursor-pointer items-start pr-2 hover:bg-white/[0.015] ${small ? 'gap-2.5 py-1' : compact ? 'gap-2.5 py-1.5' : branch ? 'gap-3 py-1.5' : 'gap-3 py-2.5'}
-          ${nested || branch === 'mid' ? '' : 'border-b border-white/[0.06] last:border-b-0'}`}>
+        className={`@container/row group relative flex cursor-pointer items-start gap-3 rounded-[10px] pr-2 hover:bg-white/[0.035] ${sub ? 'py-1.5' : 'py-2.5'}`}>
         {branch && <>
           {/* Tree rail from the parent's glyph: the elbow curls into this row, the rail runs on past it unless this is the last child.
               lit: under a parent that finishes through its subtasks, a done child's stretch of rail glows — that's the parent's progress. */}
-          <span aria-hidden className={`pointer-events-none absolute top-0 left-[17px] w-[14px] border-b border-l ${rail} ${small ? 'h-[13px]' : 'h-[17px]'}`} />
+          <span aria-hidden className={`pointer-events-none absolute top-0 left-[17px] h-[16px] w-[14px] border-b border-l ${rail}`} />
           {branch === 'mid' && <span aria-hidden className={`pointer-events-none absolute top-0 bottom-0 left-[17px] border-l ${rail}`} />}
         </>}
-        <div className="pt-px"><GlyphButton task={task} ctx={ctx} size={compact ? 16 : undefined} /></div>
-        <div className="min-w-0 flex-1">
-          <div className={`min-w-0 ${compact ? 'text-[13px] leading-[18px]' : 'text-sm leading-5'} ${done ? 'text-white/35 line-through decoration-white/25' : rollup ? 'text-white/70' : 'text-white/90'}`}>{task.title}</div>
-          {task.description && !compact && <div className="mt-0.5 truncate text-xs text-white/40">{task.description}</div>}
-          {!rollup && metaLine}
-          {!nested && projectLine}
-        </div>
-        {/* People, project and team each on their own line, stacked on the right. */}
-        <div className="flex shrink-0 flex-col items-end gap-1 pt-0.5">
-          {people.length > 0 && <div className="flex -space-x-1.5">{people.map(p => <Avatar key={p.id} person={p} />)}</div>}
-          <div className="contents">
-            {showProject && project && (
-              <span className="hidden items-center gap-1.5 text-xs text-white/40 @lg/row:inline-flex">
-                {project.name}<span style={{ color: project.color }}><Icon name={projectIcon(project, inTeam)} className="size-3.5" /></span>
+        <div className="pt-px"><GlyphButton task={task} ctx={ctx} size={sub ? 16 : undefined} /></div>
+        {/* One line when there is room (date, people and project in fixed columns); title over details when there isn't. */}
+        <div className="flex min-w-0 flex-1 flex-col gap-1 @xl/row:flex-row @xl/row:items-center @xl/row:gap-3">
+          <div className={`min-w-0 leading-5 @xl/row:flex-1 @xl/row:truncate ${sub ? 'text-[13px]' : 'text-sm'} ${done ? 'text-white/35 line-through decoration-white/25' : rollup ? 'text-white/70' : 'text-white/90'}`}>{task.title}</div>
+          <div className={`${hasMeta ? 'flex' : 'hidden @xl/row:flex'} min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1 text-xs whitespace-nowrap text-ink-3 tabular-nums @xl/row:flex-nowrap @xl/row:justify-end @xl/row:gap-x-3`}>
+            <div className="contents @xl/row:order-1 @xl/row:flex @xl/row:items-center @xl/row:gap-3">{facts}</div>
+            <span title={date?.title} className={`order-first items-center gap-1 @xl/row:order-2 @xl/row:flex @xl/row:min-w-24 @xl/row:justify-end ${date ? 'flex' : 'hidden'} ${date?.tone ?? ''}`}>
+              {date?.node}{task.recurrence && date && <Icon name="repeat" className="size-3" />}
+            </span>
+            {state.people.length > 0 && (
+              <span className={`order-2 ml-auto justify-end -space-x-1.5 @xl/row:order-3 @xl/row:ml-0 @xl/row:flex @xl/row:w-12 ${people.length ? 'flex' : 'hidden'}`}>
+                {people.slice(0, people.length > 3 ? 2 : 3).map(p => <Avatar key={p.id} person={p} />)}
+                {people.length > 3 && <span className="inline-grid size-5 place-items-center rounded-full bg-raised text-[9px] ring-2 ring-canvas">+{people.length - 2}</span>}
               </span>
             )}
-            {project?.team && depth === 0 && !ctx.oneTeam && <TeamBadge team={project.team} label={ctx.wide ? `Do time ${project.team.name}` : undefined} />}
+            {showProject && (
+              <span className={`order-1 min-w-0 items-center gap-1.5 @xl/row:order-4 @xl/row:flex @xl/row:w-28 ${place ? 'flex' : 'hidden'}`}>
+                {place && <><span className="shrink-0" style={{ color: place.color }}><Icon name={projectIcon(place, inTeam)} className="size-3.5" /></span><span className="truncate">{place.name}</span></>}
+              </span>
+            )}
           </div>
         </div>
       </div>
-      {nested && subs.map((s, i) => <TaskRow key={s.id} task={s} ctx={ctx} depth={1} small={!rollup} lit={rollup && isDone(s.status)} branch={i === subs.length - 1 ? 'last' : 'mid'} />)}
-      {/* With its subtasks listed beneath, the parent's details close the block: all of them when the subtasks are its status, only the project otherwise. */}
-      {nested && (rollup && meta.length > 0 || showProject && project) && (
-        <div className="@container/row border-b border-white/[0.06] pr-2 pb-2 last:border-b-0" style={{ paddingLeft: compact ? 34 : 38 }}>
-          {rollup && metaLine}
-          {projectLine}
-        </div>
-      )}
+      {nested && subs.map((s, i) => <TaskRow key={s.id} task={s} ctx={ctx} showProject={showProject} depth={1} small={!rollup} lit={rollup && isDone(s.status)} branch={i === subs.length - 1 ? 'last' : 'mid'} />)}
     </>
   )
 }
 
 export function TagChip({ tag, color }: { tag: string; color: string }) {
+  // Text is the tag colour pulled towards the ink, so it reads on dark and light themes alike.
   return (
-    <span role="img" aria-label={`Etiqueta ${tag}`}
-      className="group/tag inline-grid h-3.5 min-w-3 grid-cols-[0fr] items-center rounded-[4px] px-0 transition-[grid-template-columns,padding] duration-200 ease-[cubic-bezier(.2,.8,.2,1)] hover:grid-cols-[1fr] hover:px-1.5 motion-reduce:transition-none"
-      style={{ background: color }}>
-      <span className="overflow-hidden text-[10.5px] leading-none font-semibold whitespace-nowrap text-black/75 opacity-0 transition-opacity duration-150 group-hover/tag:opacity-100 group-hover/tag:delay-75">{tag}</span>
+    <span aria-label={`Etiqueta ${tag}`} className="inline-block max-w-[min(7rem,100%)] shrink-0 truncate rounded-[5px] px-1.5 text-[11px] leading-[18px]"
+      style={{ background: tint(color, 16), color: `color-mix(in oklab, ${color} 70%, var(--color-white))` }}>
+      {tag}
     </span>
   )
 }
@@ -165,7 +165,7 @@ function DragShell({ task, ctx, showProject, card, drag: { ref, style, handle, d
   return (
     <div ref={ref} style={style} className={card
       // While held, the card itself stays behind as a dashed slot showing where it will land (the lifted copy is a DragOverlay).
-      ? `float overflow-hidden rounded-2xl py-0.5 ${dragging ? 'opacity-40 outline-1 outline-dashed outline-iris/60 [&>*]:invisible' : ''}`
+      ? `overflow-hidden rounded-[14px] border border-white/[0.08] bg-raised py-0.5 ${dragging ? 'opacity-40 outline-1 outline-dashed outline-iris/60 [&>*]:invisible' : ''}`
       : dragging ? 'rounded-xl bg-raised shadow-[0_16px_40px_-16px_rgba(0,0,0,.9)]' : undefined}>
       <TaskRow task={task} ctx={ctx} showProject={showProject} drag={handle} />
     </div>
@@ -198,6 +198,7 @@ export function QuickAdd({ ctx, projectId = 'inbox', section, date, parentId = n
   // Picks made with the controls; anything left undefined falls back to what was typed.
   const [pick, setPick] = useState<{ projectId?: string; date?: string | null; priority?: Priority; assignees?: string[] }>({})
   const [help, setHelp] = useState(false)
+  const [more, setMore] = useState(false)
   const mirror = useRef<HTMLDivElement>(null)
   const input = useRef<HTMLInputElement>(null)
   const insert = (w: string) => {
@@ -212,6 +213,7 @@ export function QuickAdd({ ctx, projectId = 'inbox', section, date, parentId = n
   const d = pick.date !== undefined ? pick.date : p.date ?? (p.time ? today() : date ?? null)
   const priority = pick.priority ?? p.priority ?? basePriority
   const assignees = pick.assignees ?? (typedPeople.length ? typedPeople : preset)
+  const target = projects.find(x => x.id === proj)
 
   // Completions for the word being typed; Tab takes the first.
   const word = /\S+$/.exec(text)?.[0] ?? ''
@@ -277,8 +279,9 @@ export function QuickAdd({ ctx, projectId = 'inbox', section, date, parentId = n
   return (
     <div className="rise overflow-hidden rounded-2xl border border-white/[0.1] bg-surface shadow-[0_24px_50px_-24px_rgba(0,0,0,0.9)]">
       <div className="px-5 pt-5">
+        <div className="flex items-center gap-4">
         {/* The input's own text is transparent; the layer behind it draws the same words, with commands tinted. */}
-        <div className="relative text-lg font-semibold tracking-[-0.01em]">
+        <div className="relative min-w-0 flex-1 text-lg font-semibold tracking-[-0.01em]">
           <div ref={mirror} aria-hidden className="pointer-events-none absolute inset-0 overflow-hidden whitespace-pre text-white">
             {quickTokens(text).map((t, i, all) => t.kind
               ? <span key={i} ref={i === all.length - 1 ? wordEl : undefined} className="rounded-[4px]" style={{ color: tokenColor(t), background: tint(tokenColor(t), 18) }}>{t.text}</span>
@@ -302,9 +305,15 @@ export function QuickAdd({ ctx, projectId = 'inbox', section, date, parentId = n
             </div>
           )}
         </div>
-        <textarea value={notes} onChange={e => setNotes(e.target.value)} onKeyDown={keys} rows={2} aria-label="Descrição"
+          {/* What the new task's row will show, filled in as you type. */}
+          {p.title && <span className="hidden max-w-60 shrink-0 items-center gap-3 text-xs text-ink-3 sm:flex">
+            {d && <span className={d === today() ? 'text-lagoon' : ''}>{fmtDay(d)}{p.time && ` ${p.time}`}</span>}
+            {!parentId && target && <span className="flex min-w-0 items-center gap-1.5"><span style={{ color: target.color }}><Icon name={projectIcon(target, ctx.state.people.length > 0)} className="size-3.5" /></span><span className="truncate">{target.name}</span></span>}
+          </span>}
+        </div>
+        {more && <textarea value={notes} onChange={e => setNotes(e.target.value)} onKeyDown={keys} rows={2} aria-label="Descrição"
           placeholder="Detalhes, links, contexto…"
-          className="mt-1 block w-full resize-none bg-transparent text-sm leading-6 text-white/75 outline-none placeholder:text-white/25" />
+          className="mt-1 block w-full resize-none bg-transparent text-sm leading-6 text-white/75 outline-none placeholder:text-white/25" />}
         {extras.length > 0 && (
           <div className="mt-2 flex flex-wrap gap-1.5">
             {extras.map(c => (
@@ -316,7 +325,8 @@ export function QuickAdd({ ctx, projectId = 'inbox', section, date, parentId = n
         )}
       </div>
 
-      <div className="mt-4 flex flex-wrap items-center gap-1.5 px-4 pb-4">
+      {!more && <div className="h-4" />}
+      {more && <div className="mt-4 flex flex-wrap items-center gap-1.5 px-4 pb-4">
         {!parentId && (
           <Select<string> ariaLabel="Projeto" compact searchable value={proj} onChange={projectId => setPick(s => ({ ...s, projectId }))}
             options={projects.map(x => ({ value: x.id, label: x.name, icon: projectIcon(x, ctx.state.people.length > 0), color: x.color }))} />
@@ -328,11 +338,13 @@ export function QuickAdd({ ctx, projectId = 'inbox', section, date, parentId = n
             options={ctx.state.people.map(x => ({ value: x.id, label: x.name, avatar: <Avatar person={x} size="size-5" bare /> }))}
             onChange={id => setPick(s => ({ ...s, assignees: assignees.includes(id) ? assignees.filter(x => x !== id) : [...assignees, id] }))} />
         )}
-      </div>
+      </div>}
 
       <footer className="flex items-center gap-2 border-t border-white/[0.06] bg-white/[0.015] px-4 py-3">
-        <button type="button" onClick={() => setHelp(h => !h)} aria-expanded={help}
-          className="text-xs text-white/40 underline-offset-2 hover:text-white/70 hover:underline">Atalhos de digitação</button>
+        <button type="button" onClick={() => { setMore(m => !m); setHelp(false) }} aria-expanded={more}
+          className="text-xs text-white/55 underline-offset-2 hover:text-white hover:underline">{more ? 'Menos opções' : 'Mais opções'}</button>
+        {more && <button type="button" onClick={() => setHelp(h => !h)} aria-expanded={help}
+          className="ml-2 text-xs text-white/40 underline-offset-2 hover:text-white/70 hover:underline">Atalhos</button>}
         <span className="ml-auto" />
         <button type="button" className={btnGhost} onClick={close}>Cancelar</button>
         <button type="button" className={btnPrimary} disabled={!p.title} onClick={submit}>{parentId ? 'Adicionar subtarefa' : 'Adicionar tarefa'}</button>

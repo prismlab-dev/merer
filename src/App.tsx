@@ -1,31 +1,28 @@
-import { useCallback, useEffect, useState, type ComponentProps, type CSSProperties } from 'react'
+import { useCallback, useEffect, useState, type ComponentProps } from 'react'
 import { type Task, isDone, projectMembers, span, today, uid, viewTasks } from './lib'
 import { type Action, type State, type Team, useStore, useTeams } from './store'
-import { ColorField, Popover, Tip } from './controls'
+import { ColorField, Tip } from './controls'
 import { QuickAdd, QuickAddModal, type Ctx } from './tasks'
 import { ProjectPeople, TeamView, TeamsView } from './teams'
 import { Sortable, useRow } from './sortable'
 import { TaskDetail } from './TaskDetail'
 import { HomeView, PomodoroView } from './home'
 import { NotesView } from './notes'
+import { LibraryView } from './library'
 import { SettingsDialog, bgProps, useLook } from './settings'
 import { Avatar, Dialog, Icon, Logo, PALETTE, PROJECT_COLORS, btnGhost, btnPrimary, colorFor, setTagColors, inputCls, tint, type IconName } from './ui'
-import { AutomationsView, FILTERS, HeadSlot, MenuItem, ProjectsView, FiltersView, TagsView, ListView, NameField, ProjectView, TodayView, UpcomingView, UpcomingWindows, type View } from './views'
+import { AutomationsView, FILTERS, HeadSlot, ProjectsView, FiltersView, TagsView, ListView, NameField, ProjectView, TodayView, UpcomingView, UpcomingWindows, type View } from './views'
 import { SavedViewPage } from './saved'
 import { viewColor } from './viewText'
 
 export default function App({ userId, email }: { userId: string; email: string }) {
   const [state, dispatch] = useStore(userId)
   const { teams, dispatchTeam, api: teamApi } = useTeams(email)
-  const [teamsOpen, setTeamsOpen] = useState(true)
   const [look, setLook] = useLook()
   const [view, setView] = useState<View>({ kind: 'home' })
   const [openId, setOpenId] = useState<string | null>(null)
   const [adding, setAdding] = useState(false)
   const [nav, setNav] = useState(false)
-  const [projectsOpen, setProjectsOpen] = useState(true)
-  const [moreAnchor, setMoreAnchor] = useState<HTMLButtonElement | null>(null)
-  const [moreOpen, setMoreOpen] = useState(false)
   const [mini, setMini] = useState(() => { try { return localStorage.getItem('prism:mini') === '1' } catch { return false } })
   const toggleMini = () => setMini(m => { try { localStorage.setItem('prism:mini', m ? '0' : '1') } catch { /* private mode */ } return !m })
   const [q, setQ] = useState('')
@@ -102,34 +99,104 @@ export default function App({ userId, email }: { userId: string; email: string }
   const saveTag = (from: string, to: string, color?: string) => { own.dispatch({ type: 'renameTag', from, to, color }); if (to !== from) goIn({ kind: 'tag', tag: to }) }
   const goIn = (v: View) => go(tm ? { ...v, team: tm.id } : v)
 
-  // Own and team projects in one list, in the order you arranged (sidebarOrder lives only in your data); new ones go last.
+  // Each space lists its own projects, in the order you arranged (sidebarOrder lives only in your data); new ones go last.
   const rank = (id: string) => { const i = state.sidebarOrder?.indexOf(id) ?? -1; return i < 0 ? 1e9 : i }
   const sidebar = [
     ...state.projects.filter(p => p.id !== 'inbox').map(p => ({ p, team: undefined as Team | undefined })),
     ...teams.flatMap(x => x.data.projects.filter(p => projectMembers(p, x.members.map(m => m.email)).includes(email)).map(p => ({ p, team: x as Team | undefined }))),
   ].sort((a, b) => rank(a.p.id) - rank(b.p.id))
 
-  const navCls = (active: boolean) => `ni group flex h-9 w-full items-center gap-2.5 overflow-hidden rounded-[10px] px-2.5 text-sm transition-colors duration-150 focus-visible:bg-white/[0.05] ${active ? 'bg-white/[0.08] font-medium text-white shadow-[inset_0_0_0_1px_var(--color-line)]' : 'text-ink-2 hover:bg-white/[0.04] hover:text-white/90 active:bg-white/[0.08]'}`
-  const item = (v: View, icon: IconName, label: string, count?: number) => {
-    const active = JSON.stringify(v) === JSON.stringify(view)
+  const navCls = (active: boolean) => `flex h-9 w-full shrink-0 items-center gap-2.5 rounded-[10px] px-2.5 text-sm transition-colors duration-150 ${active ? 'bg-white/[0.08] font-medium text-white shadow-[inset_0_0_0_1px_var(--color-line)]' : 'text-ink-2 hover:bg-white/[0.04] hover:text-white/90 active:bg-white/[0.08]'}`
+  const row = (key: string, active: boolean, onClick: () => void, icon: IconName, label: string, count?: number) => (
+    <button key={key} type="button" onClick={onClick} aria-current={active ? 'page' : undefined} className={navCls(active)}>
+      <Icon name={icon} className={`size-[17px] shrink-0 ${active ? 'text-white' : 'text-ink-3'}`} />
+      <span className="flex-1 truncate text-left">{label}</span>
+      {!!count && <span className={`shrink-0 text-xs tabular-nums ${active ? 'text-white/70' : 'text-white/35'}`}>{count}</span>}
+    </button>
+  )
+  const item = (v: View, icon: IconName, label: string, count?: number) => row(label, JSON.stringify(v) === JSON.stringify(view), () => go(v), icon, label, count)
+
+  // The open team page, grouped under the sidebar entry it belongs to.
+  const teamSection = view.kind === 'team' ? (view.tab === 'tasks' || view.tab === 'projects' || !view.tab ? 'overview' : view.tab)
+    : view.kind === 'view' || view.kind === 'filter' ? 'filters' : view.kind === 'tag' ? 'tags' : null
+  const teamItem = (id: string, tab: 'filters' | 'tags' | 'automations' | 'members' | undefined, icon: IconName, label: string) =>
+    row(label, teamSection === (tab ?? 'overview'), () => go({ kind: 'team', id, tab }), icon, label)
+  const inSpace = sidebar.filter(e => e.team?.id === tm?.id)
+
+  const initials = (name: string) => name.split(/\s+/).map(w => w[0]).join('').slice(0, 2).toUpperCase()
+  const spaceCls = (active: boolean) => `press relative grid size-11 shrink-0 place-items-center rounded-xl border text-[13px] font-semibold transition-colors ${active ? 'border-white bg-white text-canvas' : 'border-line hover:bg-white/[0.06]'}`
+  const spaces = () => <>
+    <Tip label="Meu espaço"><button type="button" onClick={() => go({ kind: 'home' })} aria-label="Meu espaço" aria-pressed={!tm} className={spaceCls(!tm)}>Eu</button></Tip>
+    {teams.map(x => {
+      const n = x.data.tasks.filter(y => !y.parentId && !isDone(y.status) && y.assignees.includes(email)).length
+      const active = tm?.id === x.id
+      return (
+        <Tip key={x.id} label={n ? `${x.name}: ${n} atribuídas a você` : x.name}>
+          <button type="button" onClick={() => go({ kind: 'team', id: x.id })} aria-label={x.name} aria-pressed={active} className={spaceCls(active)} style={active ? undefined : { color: x.color }}>
+            {initials(x.name)}
+            {!!n && <span aria-hidden className="absolute -top-1 -right-1 grid h-4 min-w-4 place-items-center rounded-full bg-raised px-1 text-[10px] text-ink-2 tabular-nums ring-1 ring-line">{n}</span>}
+          </button>
+        </Tip>
+      )
+    })}
+    <Tip label="Novo time"><button type="button" onClick={newTeam} aria-label="Novo time" className={`${spaceCls(false)} text-ink-3`}><Icon name="plus" className="size-4" /></button></Tip>
+  </>
+
+  const sectionHead = (title: string, onTitle: () => void, addLabel: string, onAdd: () => void) => (
+    <div className="mt-4 mb-1 flex shrink-0 items-center justify-between px-2.5">
+      <button type="button" onClick={onTitle} className="rounded-md text-xs text-ink-3 transition-colors hover:text-white">{title}</button>
+      <button type="button" aria-label={addLabel} onClick={onAdd} className="grid size-6 place-items-center rounded-md text-ink-3 transition-colors hover:bg-white/[0.07] hover:text-iris active:bg-white/[0.1]"><Icon name="plus" className="size-3.5" /></button>
+    </div>
+  )
+  const viewList = (c.state.views ?? []).map(v => {
+    const active = view.kind === 'view' && view.id === v.id
+    const s = (tm ? c : wide).state
+    const n = viewTasks(v, s.tasks).length
     return (
-      <button key={label} type="button" onClick={() => go(v)} title={mini ? label : undefined} aria-label={label} aria-current={active ? 'page' : undefined}
-        className={navCls(active)}>
-        <Icon name={icon} className={`size-[17px] shrink-0 transition-colors ${active ? 'text-white' : 'text-ink-3 group-hover:text-white/80 group-focus-visible:text-white/80 group-active:text-white'}`} />
-        <span className="lbl flex-1 truncate text-left">{label}</span>
-        {!!count && <span className={`lbl shrink-0 text-xs tabular-nums ${active ? 'text-white/70' : 'text-white/35'}`}>{count}</span>}
+      <button key={v.id} type="button" onClick={() => goIn({ kind: 'view', id: v.id })} aria-current={active ? 'page' : undefined} className={navCls(active)}>
+        <span className="shrink-0" style={{ color: viewColor(v, s) }}><Icon name={v.layout} className="size-[17px]" /></span>
+        <span className="min-w-0 flex-1 truncate text-left">{v.name}</span>
+        {!!n && <span className={`shrink-0 text-xs tabular-nums ${active ? 'text-white/70' : 'text-white/35'}`}>{n}</span>}
       </button>
     )
-  }
+  })
+  const viewsSection = <>
+    {sectionHead('Visualizações', () => go(tm ? { kind: 'team', id: tm.id, tab: 'filters' } : { kind: 'filters' }), 'Nova visualização', () => goIn({ kind: 'view', id: 'new' }))}
+    {viewList}
+  </>
+  const projectList = (
+    <Sortable ids={inSpace.map(e => e.p.id)} onMove={(from, to) => {
+      const ids = sidebar.map(e => e.p.id), i = ids.indexOf(from), j = ids.indexOf(to)
+      ids.splice(j, 0, ...ids.splice(i, 1))
+      dispatch({ type: 'sidebarOrder', ids })
+    }}>
+      {inSpace.map(({ p, team: x }) => {
+        const active = view.kind === 'project' && view.id === p.id
+        const n = (x?.data ?? state).tasks.filter(y => y.projectId === p.id && !y.parentId && !isDone(y.status)).length
+        return (
+          <SortableNav key={p.id} id={p.id} onClick={() => go({ kind: 'project', id: p.id, team: x?.id })} aria-current={active ? 'page' : undefined} className={navCls(active)}>
+            <span style={{ color: p.color }} className="shrink-0"><Icon name={x ? 'teamProject' : 'hash'} className="size-[17px]" /></span>
+            <span className="min-w-0 flex-1 truncate text-left">{p.name}</span>
+            {!!n && <span className={`shrink-0 text-xs tabular-nums ${active ? 'text-white/70' : 'text-white/35'}`}>{n}</span>}
+          </SortableNav>
+        )
+      })}
+    </Sortable>
+  )
 
-  // Pages tucked behind "Mais páginas"; while one is open the trigger takes its name and icon.
-  const more: ['tags' | 'notes' | 'automations' | 'pomodoro', IconName, string, number?][] = [
-    ['tags', 'tag', 'Etiquetas'],
-    ['notes', 'note', 'Anotações', state.notes.length],
-    ['automations', 'bolt', 'Automações', state.automations.filter(a => a.enabled).length],
-    ['pomodoro', 'timer', 'Pomodoro'],
+  // Over photo backgrounds pages keep a glass card to stay legible; over the drawn ones they sit flat on the canvas.
+  const card = 'data-photo' in bgProps(look.bg) ? 'float rounded-[28px] px-4 py-6 sm:px-8 sm:py-8' : 'px-1 sm:px-3'
+  const tabs: [string, IconName, boolean, () => void][] = [
+    ['Hoje', 'today', view.kind === 'today', () => go({ kind: 'today' })],
+    ['Em breve', 'upcoming', view.kind === 'upcoming', () => go({ kind: 'upcoming' })],
+    ['Projetos', 'hash', view.kind === 'projects' || view.kind === 'project', () => go(tm ? { kind: 'team', id: tm.id, tab: 'projects' } : { kind: 'projects' })],
+    ['Menu', 'menu', nav, () => setNav(true)],
   ]
-  const moreHere = view.team ? undefined : more.find(m => m[0] === view.kind)
+  const tabBtn = ([label, icon, active, onClick]: typeof tabs[number]) => (
+    <button key={label} type="button" onClick={onClick} aria-current={active ? 'page' : undefined} className={`flex h-14 flex-1 flex-col items-center justify-center gap-1 text-[11px] ${active ? 'font-semibold text-iris' : 'text-ink-2'}`}>
+      <Icon name={icon} className="size-5" />{label}
+    </button>
+  )
 
   const newProject = (team?: Team) => { setDraft({ name: '', color: PROJECT_COLORS[(team?.data ?? state).projects.length % PROJECT_COLORS.length], team: team?.id }); setDialog('project') }
   const addProject = () => {
@@ -176,7 +243,8 @@ export default function App({ userId, email }: { userId: string; email: string }
     case 'team': content = tm ? <TeamView key={tm.id} team={tm} ctx={c} me={email} tab={view.tab} go={goIn} api={teamApi} onNewProject={() => newProject(tm)} onNewTag={newTag}
       onEdit={() => { setDraft({ name: tm.name, color: tm.color, team: tm.id }); setDialog('team') }} onGone={() => go({ kind: 'teams' })} />
       : <p className="text-sm text-white/45">Carregando time…</p>; break
-    case 'pomodoro': content = <PomodoroView />; break
+    case 'pomodoro': content = <PomodoroView ctx={ctx} />; break
+    case 'library': content = <LibraryView state={state} dispatch={dispatch} />; break
     case 'notes': content = <NotesView ctx={ctx} focus={view.focus} key={view.focus} />; break
     case 'project': content = <ProjectView key={view.id} ctx={c} id={view.id} team={tm?.name}
       people={tm && c.state.projects.some(p => p.id === view.id) && <ProjectPeople team={tm} project={c.state.projects.find(p => p.id === view.id)!} ctx={c} me={email} />}
@@ -200,122 +268,57 @@ export default function App({ userId, email }: { userId: string; email: string }
   return (
     <div className="flex min-h-dvh text-white">
       <div className="backdrop bd" {...bgProps(look.bg)} aria-hidden />
-      {nav && <div className="fixed inset-0 z-30 bg-black/50 lg:hidden" onClick={() => setNav(false)} />}
-      <aside data-mini={mini || undefined} className={`fixed inset-y-0 left-0 z-40 sidebar flex w-[260px] flex-col bg-surface px-3 py-4 transition-transform lg:sticky lg:top-0 lg:h-dvh lg:w-[240px] lg:shrink-0 lg:translate-x-0 ${nav ? 'translate-x-0' : '-translate-x-full'}`}>
-        <div className="relative mb-4 flex h-7 items-center gap-2.5 px-2">
-          <span className="lbl flex items-center gap-2.5"><Logo /><span className="text-[15px] font-semibold tracking-[-0.01em]">Prism</span></span>
-          <button type="button" onClick={toggleMini} aria-label={mini ? 'Expandir barra lateral' : 'Recolher barra lateral'} aria-expanded={!mini}
-            className="absolute -top-0.5 left-[180px] hidden size-8 place-items-center rounded-md text-ink-3 transition-[left,color,background-color] duration-[420ms] ease-[cubic-bezier(.32,.72,0,1)] hover:bg-white/[0.07] hover:text-iris active:bg-white/[0.1] motion-reduce:transition-none lg:grid in-data-mini:left-[2px]">
-            <Icon name="panel" className="swap-out col-start-1 row-start-1 size-5" /><Icon name="panelOpen" className="swap-in col-start-1 row-start-1 size-5" />
-          </button>
+      {nav && <div className="fade fixed inset-0 z-30 bg-black/50 lg:hidden" onClick={() => setNav(false)} />}
+      <aside className={`fixed inset-y-0 left-0 z-40 flex h-dvh transition-transform motion-reduce:transition-none lg:sticky lg:top-0 lg:shrink-0 lg:translate-x-0 ${nav ? 'translate-x-0' : '-translate-x-full'}`}>
+        <div className="flex w-[68px] flex-col items-center gap-2.5 overflow-y-auto border-r border-white/[0.06] bg-canvas py-4">
+          <span className="mb-2"><Logo /></span>
+          {spaces()}
+          <div className="mt-auto pt-2">
+            <Tip label="Configurações"><button type="button" onClick={() => { setDialog('settings'); setNav(false) }} aria-label="Configurações" className={`${spaceCls(false)} text-ink-3`}><Icon name="settings" className="size-[18px]" /></button></Tip>
+          </div>
         </div>
-        <button type="button" onClick={() => { setAdding(true); setNav(false) }} aria-label="Adicionar tarefa" title={mini ? 'Adicionar tarefa' : undefined}
-          className="ab press mb-2 flex h-9 items-center gap-2.5 overflow-hidden rounded-full border border-iris/25 bg-iris/[0.09] py-1.5 pr-2 pl-2 text-sm font-medium text-white hover:bg-iris/[0.15]">
-          <span className="grid size-[18px] shrink-0 place-items-center rounded-full bg-iris text-on"><Icon name="plus" className="size-3" /></span>
-          <span className="lbl">Adicionar tarefa</span>
-          <kbd className="lbl ml-auto rounded-full border border-white/10 px-2 text-[10px] text-white/45">Q</kbd>
-        </button>
-        <div className="mb-3 border-t border-white/[0.06]" aria-hidden />
-        <nav className="space-y-0.5">
-          {item({ kind: 'home' }, 'home', 'Início')}
-          {item({ kind: 'project', id: 'inbox' }, 'inbox', 'Entrada', openTasks.filter(x => x.projectId === 'inbox').length)}
-          {item({ kind: 'today' }, 'today', 'Hoje', todayCount)}
-          {item({ kind: 'upcoming' }, 'upcoming', 'Em breve')}
-          {item({ kind: 'filters' }, 'filter', 'Visualizações')}
-          {state.views?.filter(v => v.pinned).map(v => {
-            const active = view.kind === 'view' && !view.team && view.id === v.id
-            const n = viewTasks(v, wide.state.tasks).length
-            return (
-              <button key={v.id} type="button" onClick={() => go({ kind: 'view', id: v.id })} title={mini ? v.name : undefined} aria-label={v.name} aria-current={active ? 'page' : undefined} className={navCls(active)}>
-                <span className="shrink-0" style={{ color: viewColor(v, wide.state) }}><Icon name={v.layout} className="size-[17px]" /></span>
-                <span className="lbl flex-1 truncate text-left text-[13px]">{v.name}</span>
-                {!!n && <span className={`lbl shrink-0 text-xs tabular-nums ${active ? 'text-white/70' : 'text-white/35'}`}>{n}</span>}
-              </button>
-            )
-          })}
-          <button ref={setMoreAnchor} type="button" onClick={() => setMoreOpen(o => !o)} title={mini ? 'Mais páginas' : undefined} aria-label="Mais páginas"
-            aria-haspopup="menu" aria-expanded={moreOpen} className={navCls(!!moreHere)}>
-            <Icon name={moreHere ? moreHere[1] : 'dots'} className={`size-[17px] shrink-0 transition-colors ${moreHere || moreOpen ? 'text-white' : 'text-ink-3 group-hover:text-white/80 group-focus-visible:text-white/80'}`} />
-            <span className="lbl flex-1 truncate text-left">{moreHere ? moreHere[2] : 'Mais páginas'}</span>
-          </button>
-          <Popover anchor={moreAnchor} open={moreOpen} onClose={() => setMoreOpen(false)} width={220}>
-            <div role="menu" aria-label="Mais páginas" className="p-1">
-              {more.map(([kind, icon, label, n]) => (
-                <MenuItem key={kind} icon={<Icon name={icon} className="size-4 text-ink-3" />} checked={moreHere?.[0] === kind || undefined} onClick={() => { setMoreOpen(false); go({ kind }) }}>
-                  <span className="flex items-center justify-between gap-2">{label}{!!n && moreHere?.[0] !== kind && <span className="text-xs text-white/35 tabular-nums">{n}</span>}</span>
-                </MenuItem>
-              ))}
-            </div>
-          </Popover>
-        </nav>
-        <div className="ph mt-5 mb-1 flex h-[42px] items-center justify-between overflow-hidden border-t border-white/[0.06] px-2.5 pt-4">
-          <button type="button" onClick={() => go({ kind: 'projects' })} aria-current={view.kind === 'projects' ? 'page' : undefined}
-            className={`lbl -ml-1 rounded-md px-1 py-0.5 text-[11px] font-semibold tracking-[0.06em] uppercase transition-colors hover:text-white/80 ${view.kind === 'projects' ? 'text-white' : 'text-white/40'}`}>Meus projetos</button>
-          <span className="lbl flex items-center gap-0.5">
-            <button type="button" aria-label="Novo projeto" onClick={() => newProject()} className="grid size-6 place-items-center rounded-md text-ink-3 transition-colors hover:bg-white/[0.07] hover:text-iris active:bg-white/[0.1]"><Icon name="plus" className="size-3.5" /></button>
-            <button type="button" aria-label={projectsOpen ? 'Recolher projetos' : 'Expandir projetos'} aria-expanded={projectsOpen} onClick={() => setProjectsOpen(o => !o)}
-              className="grid size-6 place-items-center rounded-md text-ink-3 transition-colors hover:bg-white/[0.07] hover:text-iris active:bg-white/[0.1]">
-              <Icon name="chevron" className={`size-4 transition-transform duration-200 motion-reduce:transition-none ${projectsOpen ? 'rotate-90' : ''}`} />
-            </button>
-          </span>
+        <div className={`sidebar flex w-[232px] flex-col border-r border-white/[0.06] bg-surface px-3 py-4 ${mini ? 'lg:hidden' : ''}`}>
+          <div className="px-2.5 pb-3">
+            <div className="truncate text-base font-semibold">{tm ? tm.name : 'Meu espaço'}</div>
+            <div className="text-xs text-ink-3">{tm ? `${tm.members.length} pessoa${tm.members.length === 1 ? '' : 's'}` : 'Só você vê'}</div>
+          </div>
+          <nav className="-mx-1 flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto px-1">
+            {tm ? <>
+              {teamItem(tm.id, undefined, 'users', 'Visão do time')}
+              {teamItem(tm.id, 'tags', 'tag', 'Etiquetas')}
+              {teamItem(tm.id, 'automations', 'bolt', 'Automações')}
+              {teamItem(tm.id, 'members', 'users', 'Membros')}
+              {viewsSection}
+              {sectionHead('Projetos', () => go({ kind: 'team', id: tm.id, tab: 'projects' }), 'Novo projeto', () => newProject(tm))}
+              {projectList}
+            </> : <>
+              {item({ kind: 'home' }, 'home', 'Início')}
+              {item({ kind: 'project', id: 'inbox' }, 'inbox', 'Entrada', openTasks.filter(x => x.projectId === 'inbox').length)}
+              {item({ kind: 'today' }, 'today', 'Hoje', todayCount)}
+              {item({ kind: 'upcoming' }, 'upcoming', 'Em breve')}
+              {viewsSection}
+              {sectionHead('Projetos', () => go({ kind: 'projects' }), 'Novo projeto', () => newProject())}
+              {projectList}
+              <div className="mt-4 mb-1 shrink-0 px-2.5 text-xs text-ink-3">Ferramentas</div>
+              {item({ kind: 'library' }, 'book', 'Biblioteca', state.books?.filter(b => b.shelf === 'reading').length)}
+              {item({ kind: 'tags' }, 'tag', 'Etiquetas')}
+              {item({ kind: 'notes' }, 'note', 'Anotações', state.notes.length)}
+              {item({ kind: 'automations' }, 'bolt', 'Automações', state.automations.filter(a => a.enabled).length)}
+              {item({ kind: 'pomodoro' }, 'timer', 'Pomodoro')}
+            </>}
+          </nav>
+          <span className="px-2.5 pt-3 text-[11px] tabular-nums text-white/20">v{__APP_VERSION__}</span>
         </div>
-        <nav className={`min-h-0 space-y-0.5 overflow-y-auto ${projectsOpen || mini ? '' : 'hidden'}`}>
-          <Sortable ids={sidebar.map(e => e.p.id)} onMove={(from, to) => {
-            const ids = sidebar.map(e => e.p.id), i = ids.indexOf(from), j = ids.indexOf(to)
-            ids.splice(j, 0, ...ids.splice(i, 1))
-            dispatch({ type: 'sidebarOrder', ids })
-          }}>
-          {sidebar.map(({ p, team: x }) => {
-            const active = view.kind === 'project' && view.id === p.id
-            const n = (x?.data ?? state).tasks.filter(y => y.projectId === p.id && !y.parentId && !isDone(y.status)).length
-            return (
-              <SortableNav key={p.id} id={p.id} onClick={() => go({ kind: 'project', id: p.id, team: x?.id })} title={mini ? (x ? `${p.name}, ${x.name}` : p.name) : undefined}
-                aria-label={x ? `${p.name}, do time ${x.name}` : p.name} aria-current={active ? 'page' : undefined} className={navCls(active)}>
-                <span style={{ '--c': p.color } as CSSProperties} className={`shrink-0 transition-colors ${active ? 'text-(--c)' : 'text-[color-mix(in_srgb,var(--c)_60%,var(--color-surface))] group-hover:text-(--c) group-focus-visible:text-(--c)'}`}><Icon name={x ? 'teamProject' : 'hash'} className="size-[17px]" /></span>
-                <span className="lbl min-w-0 flex-1 truncate text-left text-[13px]">{p.name}</span>
-                {!!n && <span className={`lbl shrink-0 text-xs tabular-nums ${active ? 'text-white/70' : 'text-white/35'}`}>{n}</span>}
-              </SortableNav>
-            )
-          })}
-          </Sortable>
-        </nav>
-        <div className="ph mt-3 mb-1 flex h-[42px] items-center justify-between overflow-hidden border-t border-white/[0.06] px-2.5 pt-4">
-          <button type="button" onClick={() => go({ kind: 'teams' })} aria-current={view.kind === 'teams' ? 'page' : undefined}
-            className={`lbl -ml-1 rounded-md px-1 py-0.5 text-[11px] font-semibold tracking-[0.06em] uppercase transition-colors hover:text-white/80 ${view.kind === 'teams' ? 'text-white' : 'text-white/40'}`}>Meus times</button>
-          <span className="lbl flex items-center gap-0.5">
-            <button type="button" aria-label="Novo time" onClick={newTeam} className="grid size-6 place-items-center rounded-md text-ink-3 transition-colors hover:bg-white/[0.07] hover:text-iris active:bg-white/[0.1]"><Icon name="plus" className="size-3.5" /></button>
-            <button type="button" aria-label={teamsOpen ? 'Recolher times' : 'Expandir times'} aria-expanded={teamsOpen} onClick={() => setTeamsOpen(o => !o)}
-              className="grid size-6 place-items-center rounded-md text-ink-3 transition-colors hover:bg-white/[0.07] hover:text-iris active:bg-white/[0.1]">
-              <Icon name="chevron" className={`size-4 transition-transform duration-200 motion-reduce:transition-none ${teamsOpen ? 'rotate-90' : ''}`} />
-            </button>
-          </span>
-        </div>
-        <nav className={`max-h-[30vh] shrink-0 space-y-0.5 overflow-y-auto ${teamsOpen || mini ? '' : 'hidden'}`}>
-          {teams.length === 0 && !mini && <button type="button" onClick={newTeam} className="w-full px-2.5 py-1.5 text-left text-xs text-white/35 hover:text-white/70">Crie um time para delegar tarefas</button>}
-          {teams.map(x => {
-            const active = tm?.id === x.id
-            const n = x.data.tasks.filter(y => !y.parentId && !isDone(y.status) && y.assignees.includes(email)).length
-            return (
-              <button key={x.id} type="button" onClick={() => go({ kind: 'team', id: x.id })} title={mini ? x.name : undefined} aria-label={x.name} aria-current={active ? 'page' : undefined} className={navCls(active)}>
-                <span style={{ '--c': x.color } as CSSProperties} className={`shrink-0 transition-colors ${active ? 'text-(--c)' : 'text-[color-mix(in_srgb,var(--c)_60%,var(--color-surface))] group-hover:text-(--c) group-focus-visible:text-(--c)'}`}><Icon name="users" className="size-[17px]" /></span>
-                <span className="lbl flex-1 truncate text-left text-[13px]">{x.name}</span>
-                {!!n && <Tip label="Atribuídas a você"><span className={`lbl shrink-0 text-xs tabular-nums ${active ? 'text-white/70' : 'text-white/35'}`}>{n}</span></Tip>}
-              </button>
-            )
-          })}
-        </nav>
-        <button type="button" onClick={() => { setDialog('settings'); setNav(false) }} title={mini ? 'Configurações' : undefined} aria-label="Configurações" className={`${navCls(false)} mt-auto`}>
-          <Icon name="settings" className="size-[17px] shrink-0 text-ink-3 transition-colors group-hover:text-white/80" />
-          <span className="lbl flex-1 truncate text-left">Configurações</span>
-        </button>
-        <span className="lbl px-2.5 pt-3 text-[11px] tabular-nums text-white/20">v{__APP_VERSION__}</span>
       </aside>
 
       <main className="flex h-dvh min-w-0 flex-1 flex-col">
+        <div className="flex shrink-0 items-center gap-2 overflow-x-auto border-b border-white/[0.06] bg-surface px-3 py-2 lg:hidden">{spaces()}</div>
         {/* Page bar: same surface as the sidebar; pages portal their toolbar into it (see Header). */}
         <div className="pagebar z-20 flex h-[52px] shrink-0 items-center gap-2 border-b border-white/[0.06] bg-surface px-3">
-          <button type="button" aria-label="Abrir menu" onClick={() => setNav(true)} className="grid size-9 place-items-center rounded-[10px] text-ink-2 transition-colors hover:bg-white/[0.07] hover:text-white active:bg-white/[0.1] lg:hidden"><Icon name="menu" /></button>
-          <span className="lg:hidden"><Logo /></span>
+          <button type="button" onClick={toggleMini} aria-label={mini ? 'Mostrar barra lateral' : 'Ocultar barra lateral'} aria-expanded={!mini}
+            className="hidden size-8 shrink-0 place-items-center rounded-[10px] text-ink-3 transition-colors hover:bg-white/[0.07] hover:text-white lg:grid">
+            <Icon name={mini ? 'panelOpen' : 'panel'} className="size-[18px]" />
+          </button>
           <form role="search" className="min-w-0 flex-1" onSubmit={e => { e.preventDefault(); if (q.trim()) go({ kind: 'search', q: q.trim() }) }}>
             <label className="group flex h-8 w-full max-w-[340px] items-center gap-2.5 rounded-[10px] border border-white/[0.06] bg-canvas px-2.5 text-sm transition-[border-color,max-width,background-color] duration-300 ease-[cubic-bezier(.32,.72,0,1)] focus-within:max-w-[460px] focus-within:border-iris/40 focus-within:bg-raised motion-reduce:transition-none">
               <Icon name="search" className="size-4 shrink-0 text-ink-3 transition-colors group-focus-within:text-iris" />
@@ -324,21 +327,29 @@ export default function App({ userId, email }: { userId: string; email: string }
             </label>
           </form>
           <div ref={setBar} className="ml-auto flex min-w-0 shrink-0 items-center" />
+          <button type="button" onClick={() => setAdding(true)} className="press hidden h-8 shrink-0 items-center gap-2 rounded-full bg-iris pr-2 pl-3.5 text-[13px] font-medium text-on hover:brightness-110 lg:flex">
+            Adicionar tarefa<kbd className="rounded-full bg-black/15 px-1.5 font-sans text-[10px]">Q</kbd>
+          </button>
         </div>
         {/* Left-anchored, not centred: the column hangs off the sidebar and leaves the backdrop open on the right. */}
         {/* Only this area scrolls vertically (page bar stays); the title scrolls with it, board columns scroll sideways on their own. */}
         <div className="min-h-0 w-full flex-1 overflow-y-auto has-[.board]:flex has-[.board]:flex-col has-[.table-view]:overflow-hidden px-3 py-5 sm:px-5 lg:py-9 lg:pl-8 lg:pr-9 has-[.board]:pb-0!">
           <div ref={setHead} />
           <HeadSlot.Provider value={head && bar && { head, bar }}>
-          {view.kind === 'home' ? content : view.kind === 'upcoming' ? (
+          {view.kind === 'upcoming' ? (
             // Board mode: drop the Janelas card and the content card's surface, same as a project's board.
-            <div className="flex flex-col gap-6 xl:flex-row xl:items-start has-[.board]:flex-1 has-[.board]:flex-col! [&:has(.board)>:last-child]:hidden">
-              <div className="float rise min-w-0 rounded-[28px] px-4 py-6 sm:px-8 sm:py-8 xl:w-[760px] xl:shrink-0 has-[.board]:flex has-[.board]:flex-1 has-[.board]:flex-col has-[.board]:w-full! has-[.board]:shrink! has-[.board]:border-transparent! has-[.board]:bg-transparent! has-[.board]:shadow-none! has-[.board]:backdrop-blur-none! has-[.board]:px-0! has-[.board]:py-0!">{content}</div>
-              <div className="float rise min-w-0 rounded-[28px] px-4 py-6 sm:px-6 xl:sticky xl:top-4 xl:ml-auto xl:w-[600px] xl:shrink"><UpcomingWindows ctx={ctx} /></div>
+            <div className="flex flex-col gap-6 2xl:flex-row 2xl:items-start has-[.board]:flex-1 has-[.board]:flex-col! [&:has(.board)>:last-child]:hidden">
+              <div className={`${card} rise min-w-0 max-w-[812px] 2xl:w-[760px] 2xl:shrink-0 has-[.board]:flex has-[.board]:flex-1 has-[.board]:flex-col has-[.board]:w-full! has-[.board]:max-w-none has-[.board]:shrink! has-[.board]:border-transparent! has-[.board]:bg-transparent! has-[.board]:shadow-none! has-[.board]:backdrop-blur-none! has-[.board]:px-0! has-[.board]:py-0!`}>{content}</div>
+              <div className="float rise min-w-0 rounded-[28px] px-4 py-6 sm:px-6 2xl:sticky 2xl:top-4 2xl:ml-auto 2xl:w-[600px] 2xl:shrink"><UpcomingWindows ctx={ctx} /></div>
             </div>
-          ) : <div className={`float rise rounded-[28px] px-4 py-6 sm:px-8 sm:py-8 ${['filters', 'tags', 'automations', 'notes', 'team'].includes(view.kind) ? '' : 'max-w-[812px] has-[.board]:flex has-[.board]:flex-1 has-[.board]:flex-col has-[.table-view]:min-h-0 has-[.table-view]:min-w-0 has-[.board]:max-w-none has-[.board]:border-transparent! has-[.board]:bg-transparent! has-[.board]:shadow-none! has-[.board]:backdrop-blur-none! has-[.board]:px-0! has-[.board]:py-0!'}`}>{content}</div>}
+          ) : <div className={`${view.kind === 'home' || view.kind === 'library' ? '' : card} rise ${view.kind === 'notes' || view.kind === 'library' ? '' : view.kind === 'home' ? '' : ['filters', 'tags', 'automations', 'team'].includes(view.kind) ? 'max-w-[960px]' : 'max-w-[1040px] has-[.board]:flex has-[.board]:flex-1 has-[.board]:flex-col has-[.table-view]:min-h-0 has-[.table-view]:min-w-0 has-[.board]:max-w-none has-[.board]:border-transparent! has-[.board]:bg-transparent! has-[.board]:shadow-none! has-[.board]:backdrop-blur-none! has-[.board]:px-0! has-[.board]:py-0!'}`}>{content}</div>}
           </HeadSlot.Provider>
         </div>
+        <nav aria-label="Navegação principal" className="flex shrink-0 items-center border-t border-white/[0.06] bg-surface px-1 pb-[env(safe-area-inset-bottom)] lg:hidden">
+          {tabs.slice(0, 2).map(tabBtn)}
+          <button type="button" onClick={() => setAdding(true)} aria-label="Adicionar tarefa" className="press mx-2 grid size-12 shrink-0 place-items-center rounded-full bg-iris text-on"><Icon name="plus" className="size-6" /></button>
+          {tabs.slice(2).map(tabBtn)}
+        </nav>
       </main>
 
       {adding && (
@@ -389,7 +400,7 @@ export default function App({ userId, email }: { userId: string; email: string }
       {dialog === 'settings' && <SettingsDialog email={email} look={look} onChange={setLook} onClose={() => setDialog(null)} />}
       {task && <TaskDetail key={task.id} task={task} ctx={taskTeam ? teamCtx(taskTeam) : ctx} team={taskTeam} onClose={() => setOpenId(null)} />}
       {toast && (
-        <div role="status" key={toast.id} className="rise fixed bottom-5 left-1/2 z-[60] flex max-w-[calc(100vw-2rem)] -translate-x-1/2 items-center gap-3 rounded-full border border-white/[0.1] bg-raised py-2 pr-2 pl-4 text-sm shadow-[0_20px_45px_-20px_rgba(0,0,0,0.85)]">
+        <div role="status" key={toast.id} className="rise fixed bottom-24 left-1/2 lg:bottom-5 z-[60] flex max-w-[calc(100vw-2rem)] -translate-x-1/2 items-center gap-3 rounded-full border border-white/[0.1] bg-raised py-2 pr-2 pl-4 text-sm shadow-[0_20px_45px_-20px_rgba(0,0,0,0.85)]">
           <Icon name="bolt" className="size-4 shrink-0 text-saffron" />
           <span className="truncate">{toast.text}</span>
           <button type="button" aria-label="Fechar aviso" onClick={dismissToast} className="grid size-7 place-items-center rounded-full text-ink-2 hover:text-white"><Icon name="x" className="size-3.5" /></button>

@@ -1,18 +1,27 @@
-import type { ReactNode } from 'react'
+import { createContext, useContext, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import {
-  Calendar, CalendarCheck, ClockAlert, CalendarDays, CalendarRange, ChevronRight, Clock, Target, Hash, Hourglass, Inbox, Link2, ListFilter,
-  ListTree, Lock, LockOpen, Pencil, ChevronsUp, ChevronUp, ChevronDown, Equal, Menu, Plus, Repeat, Search, Tag, Trash2, User, Users, X, Zap, CircleDashed, CircleCheck, Timer, Play, Pause, RotateCcw, SkipForward, TrendingUp, Sparkles, House, Pyramid, ChevronsLeft, ChevronsRight, StickyNote, Pin, PinOff, Settings, EllipsisVertical, Ellipsis, SquaresUnite, Columns3, Rows3, Table2, type LucideIcon,
+  Calendar, CalendarCheck, ClockAlert, CalendarDays, CalendarRange, ChevronRight, Clock, Target, Hourglass, Inbox, Link2, ListFilter,
+  ListTree, Lock, LockOpen, Pencil, ChevronsUp, ChevronUp, ChevronDown, Equal, Menu, Plus, Repeat, Search, Tag, Trash2, User, Users, X, Zap, CircleDashed, CircleCheck, Timer, Play, Pause, RotateCcw, SkipForward, TrendingUp, Sparkles, House, Pyramid, ChevronsLeft, ChevronsRight, StickyNote, Pin, PinOff, Settings, EllipsisVertical, Ellipsis, Columns3, Rows3, Table2, BookOpen, createLucideIcon, type LucideIcon,
 } from 'lucide-react'
 import { Tip } from './controls'
 import { type Person, type Priority, type Status, type When, fmtDay, fmtWhen, isDone, progressOf } from './lib'
+
+// our own marks: one full cell is a personal project, two linked cells are a team's
+const HiveCell = createLucideIcon('hive-cell', [
+  ['path', { d: 'm12 3 7.8 4.5v9L12 21l-7.8-4.5v-9Z', fill: 'currentColor', fillOpacity: '0.35', key: 'cell' }],
+])
+const HiveComb = createLucideIcon('hive-comb', [
+  ['path', { d: 'm15 3-5 3v6l5 3 5-3V6Z', key: 'cell' }],
+  ['path', { d: 'm10 12-5 3v3l5 3 5-3v-3', key: 'next' }],
+])
 
 const ICONS = {
   inbox: Inbox, today: CalendarCheck, upcoming: CalendarDays, filter: ListFilter, more: EllipsisVertical, dots: Ellipsis, bolt: Zap,
   calendar: Calendar, clock: Clock, window: CalendarRange, deadline: Target, late: ClockAlert, repeat: Repeat, duration: Hourglass,
   tag: Tag, link: Link2, plus: Plus, search: Search, x: X, trash: Trash2, edit: Pencil, menu: Menu, subtasks: ListTree,
-  hash: Hash, user: User, users: Users, chevron: ChevronRight, lock: Lock, unlock: LockOpen, progress: CircleDashed, done: CircleCheck, prioHighest: ChevronsUp, prioHigh: ChevronUp, prioMedium: Equal, prioLow: ChevronDown,
-  timer: Timer, play: Play, pause: Pause, reset: RotateCcw, skip: SkipForward, trend: TrendingUp, sparkle: Sparkles, home: House, panel: ChevronsLeft, panelOpen: ChevronsRight, note: StickyNote, pin: Pin, unpin: PinOff, settings: Settings, teamProject: SquaresUnite, board: Columns3, list: Rows3, table: Table2,
+  hash: HiveCell, user: User, users: Users, chevron: ChevronRight, lock: Lock, unlock: LockOpen, progress: CircleDashed, done: CircleCheck, prioHighest: ChevronsUp, prioHigh: ChevronUp, prioMedium: Equal, prioLow: ChevronDown,
+  timer: Timer, play: Play, pause: Pause, reset: RotateCcw, skip: SkipForward, trend: TrendingUp, sparkle: Sparkles, home: House, panel: ChevronsLeft, panelOpen: ChevronsRight, note: StickyNote, pin: Pin, unpin: PinOff, settings: Settings, teamProject: HiveComb, board: Columns3, list: Rows3, table: Table2, book: BookOpen,
 } satisfies Record<string, LucideIcon>
 export type IconName = keyof typeof ICONS
 export function Icon({ name, className = 'size-4' }: { name: IconName; className?: string }) {
@@ -136,11 +145,20 @@ export function DateRange({ from, to }: { from: string; to: string }) {
 }
 export const WhenLabel = ({ w }: { w: When }) => w.kind === 'window' ? <DateRange from={w.start} to={w.end} /> : <>{fmtWhen(w)}</>
 
+/** Task detail: fields read as "label, value" rows and controls as plain text. */
+export const PlainFields = createContext(false)
+
 export function Field({ label, children, hint }: { label: string; children: ReactNode; hint?: ReactNode }) {
+  if (useContext(PlainFields)) return (
+    <div className="grid grid-cols-[104px_minmax(0,1fr)] items-start gap-x-3 sm:grid-cols-[120px_minmax(0,1fr)]">
+      <span className="text-ink-3">{label}</span>
+      <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1.5">{children}{hint && <span className="text-xs text-ink-3 tabular-nums">{hint}</span>}</div>
+    </div>
+  )
   return (
     <div className="space-y-1.5">
       <div className="flex items-baseline justify-between gap-2">
-        <span className="text-[11px] font-medium tracking-wider text-white/40 uppercase">{label}</span>
+        <span className="text-xs text-ink-3">{label}</span>
         {hint && <span className="text-[11px] text-white/35 tabular-nums">{hint}</span>}
       </div>
       {children}

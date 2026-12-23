@@ -2,8 +2,9 @@ import { useCallback, useEffect, useReducer, useRef, useState } from 'react'
 import { supabase } from './auth'
 import {
   type Automation, type Note, type Person, type Project, type SavedView, type Task,
-  addDays, blankTask, diffDays, isDone, matches, moveWhen, nextDate, resetStatus, span, today, uid,
+  addDays, blankTask, diffDays, fixWhen, isDone, matches, moveWhen, nextDate, resetStatus, span, today, uid,
 } from './lib'
+import type { Book } from './books'
 
 export interface State {
   tasks: Task[]
@@ -13,6 +14,8 @@ export interface State {
   notes: Note[]
   tagColors?: Record<string, string> // tags without an entry use colorFor's hash
   views?: SavedView[]
+  books?: Book[] // Biblioteca, personal only
+  bookGoal?: number // books per year
   sidebarOrder?: string[] // your own + team project ids as you arranged them in the sidebar; only yours
   toast: { id: string; text: string } | null
 }
@@ -31,7 +34,10 @@ export type Action =
   | { type: 'removeNote'; id: string }
   | { type: 'saveView'; view: SavedView }
   | { type: 'removeView'; id: string }
-  | { type: 'reorder'; list: 'tasks' | 'projects'; from: string; to: string }
+  | { type: 'saveBook'; book: Book }
+  | { type: 'removeBook'; id: string }
+  | { type: 'setBookGoal'; goal: number }
+  | { type: 'reorder'; list: 'tasks' | 'projects' | 'books'; from: string; to: string }
   | { type: 'sidebarOrder'; ids: string[] }
   | { type: 'dismissToast' }
   | { type: 'replace'; state: State }
@@ -71,8 +77,12 @@ function updateTask(s: State, a: Extract<Action, { type: 'update' }>): State {
   const automations = s.automations.map(au => {
     if (!matches(au, prev)) return au
     const { title, projectId, inDays, priority, tags } = au.action
+    // Same id from the same version of the task, so the merge collapses two people's copies into one.
+    const prefix = `auto-${au.id}-${a.id}-${prev.completions}`
+    let id = prefix
+    for (let n = 1; tasks.some(t => t.id === id); n++) id = `${prefix}.${n}`
     created.push(blankTask({
-      title, projectId, priority, tags,
+      id, title, projectId, priority, tags,
       when: inDays === null ? null : { kind: 'date', date: addDays(today(), inDays) },
     }))
     notes.push(`${au.name} criou “${title}”`)
@@ -122,7 +132,7 @@ export function reducer(s: State, a: Action): State {
         ...s,
         tagColors: color ? { ...tagColors, [a.to]: color } : tagColors,
         tasks: s.tasks.map(t => (t.tags.includes(a.from) ? { ...t, tags: swap(t.tags) } : t)),
-        views: s.views?.map(v => ({ ...v, tags: swap(v.tags) })),
+        views: s.views?.map(v => ({ ...v, tags: swap(v.tags), ...(v.not?.tags && { not: { ...v.not, tags: swap(v.not.tags) } }) })),
         automations: s.automations.map(x => ({
           ...x,
           trigger: x.trigger.kind === 'tag' && x.trigger.tag === a.from ? { ...x.trigger, tag: a.to } : x.trigger,
@@ -152,7 +162,8 @@ export function reducer(s: State, a: Action): State {
     }
     case 'saveAutomation': {
       const exists = s.automations.some(x => x.id === a.automation.id)
-      return { ...s, automations: exists ? s.automations.map(x => (x.id === a.automation.id ? a.automation : x)) : [...s.automations, a.automation] }
+      // runs belongs to the store: an editor draft opened earlier holds an old count.
+      return { ...s, automations: exists ? s.automations.map(x => (x.id === a.automation.id ? { ...a.automation, runs: x.runs } : x)) : [...s.automations, a.automation] }
     }
     case 'removeAutomation': return { ...s, automations: s.automations.filter(x => x.id !== a.id) }
     case 'saveNote': {
@@ -165,9 +176,15 @@ export function reducer(s: State, a: Action): State {
       return { ...s, views: views.some(x => x.id === a.view.id) ? views.map(x => (x.id === a.view.id ? a.view : x)) : [...views, a.view] }
     }
     case 'removeView': return { ...s, views: s.views?.filter(x => x.id !== a.id) }
+    case 'saveBook': {
+      const books = s.books ?? []
+      return { ...s, books: books.some(x => x.id === a.book.id) ? books.map(x => (x.id === a.book.id ? a.book : x)) : [...books, a.book] }
+    }
+    case 'removeBook': return { ...s, books: s.books?.filter(x => x.id !== a.id) }
+    case 'setBookGoal': return { ...s, bookGoal: a.goal }
     case 'reorder': {
       // Move `from` to `to`'s slot in the full array; items hidden by the current view keep their relative order.
-      const list: { id: string }[] = s[a.list]
+      const list: { id: string }[] = s[a.list] ?? []
       const i = list.findIndex(x => x.id === a.from), j = list.findIndex(x => x.id === a.to)
       if (i < 0 || j < 0) return s
       const next = [...list]
@@ -191,7 +208,7 @@ export function reducer(s: State, a: Action): State {
 // Delegating only happens inside teams, so personal data drops any old example people and assignees.
 const withDefaults = (raw: Partial<State>): State => {
   const s = { ...seed(), notes: [], ...raw, people: [], toast: null }
-  return { ...s, tasks: s.tasks.map(t => (t.assignees.length ? { ...t, assignees: [] } : t)) }
+  return { ...s, tasks: fixWhen(s.tasks).map(t => (t.assignees.length ? { ...t, assignees: [] } : t)) }
 }
 
 // Local cache per account renders instantly; Supabase (prism.state) is the source of truth.
@@ -273,7 +290,11 @@ export function rebase(base: Shared, local: Shared, remote: Shared): Shared {
   const projects = list(base.projects, local.projects, remote.projects)
   // A project deleted on either side takes its tasks along, including ones just added to it on the other.
   const gone = new Set([...base.projects, ...local.projects, ...remote.projects].map(p => p.id).filter(id => !projects.some(p => p.id === id)))
+  // A task both sides' automation created is one run, not two.
+  const had = new Set(base.tasks.map(t => t.id)), theirs = new Set(remote.tasks.map(t => t.id))
+  const twice = local.tasks.filter(t => !had.has(t.id) && theirs.has(t.id))
   const automations = list(base.automations, local.automations, remote.automations)
+    .map(a => ({ ...a, runs: a.runs - twice.filter(t => t.id.startsWith(`auto-${a.id}-`)).length }))
   // Subtasks finished on both sides: recount their parents like a local edit would (rolling a finished
   // recurring parent), deepest first so a parent that completes counts toward its own parent.
   let s = { tasks: list(base.tasks, local.tasks, remote.tasks).filter(t => !gone.has(t.projectId)), projects, automations, people: [], notes: [], toast: null } as State
@@ -293,7 +314,7 @@ type Profiles = Map<string, { name: string | null; photo: string | null }>
 const toTeam = (r: TeamRow, profiles: Profiles): Team => ({
   id: r.id, name: r.name, color: r.color, members: r.team_members,
   data: {
-    tasks: r.data.tasks ?? [], projects: r.data.projects ?? [], automations: r.data.automations ?? [], tagColors: r.data.tagColors, views: r.data.views, notes: [], toast: null,
+    tasks: fixWhen(r.data.tasks ?? []), projects: r.data.projects ?? [], automations: r.data.automations ?? [], tagColors: r.data.tagColors, views: r.data.views, notes: [], toast: null,
     people: r.team_members.map(m => {
       const p = profiles.get(m.email)
       return { id: m.email, name: p?.name || m.email.split('@')[0], photo: p?.photo ?? undefined }
@@ -309,10 +330,12 @@ export function useTeams(me: string) {
   const saving = useRef(new Set<string>())
   const reloadAfterSave = useRef(false)
   const saves = useRef(0) // finished saves; a load that straddles one read a stale server copy
+  const loads = useRef(0) // only the newest load applies
   const [retry, setRetry] = useState(0)
 
   const load = useCallback(async (): Promise<void> => {
     const seen = saves.current
+    const run = ++loads.current
     const [{ data, error }, who] = await Promise.all([
       supabase.from('teams').select('id, name, color, data, updated_at, team_members(email, role)').order('updated_at'),
       supabase.rpc('member_profiles'), // name + photo from the Silus profile; see supabase/member_profiles.sql
@@ -321,14 +344,18 @@ export function useTeams(me: string) {
     if (who.error) console.error(who.error)
     const profiles: Profiles = new Map((who.data ?? []).map((p: { email: string; name: string | null; photo: string | null }) => [p.email, p]))
     const rows = data as TeamRow[]
+    if (run !== loads.current) return
     if (saves.current !== seen) return load()
+    // Bases are read once, out here: React may run the updater twice, and a second run that saw the
+    // new server copy as its base would take this tab's stale copy for an edit and save it back over it.
+    const bases = new Map(saved.current)
+    for (const r of rows) if (!saving.current.has(r.id)) saved.current.set(r.id, { json: teamJson(toTeam(r, profiles)), at: r.updated_at })
     setTeams(cur => rows.map(r => {
       const t = toTeam(r, profiles)
       const local = cur.find(x => x.id === t.id)
       // Mid-save the base is stale: merging now could undo edits made since. Keep local and reload after.
       if (local && saving.current.has(t.id)) { reloadAfterSave.current = true; return local }
-      const base = saved.current.get(t.id)
-      saved.current.set(t.id, { json: teamJson(t), at: r.updated_at })
+      const base = bases.get(t.id)
       // Unsaved local edits are replayed on top of the server version, never instead of it.
       if (local && base && teamJson(local) !== base.json) return { ...t, data: { ...t.data, ...rebase(JSON.parse(base.json), local.data, t.data) } }
       return t
@@ -340,8 +367,16 @@ export function useTeams(me: string) {
     const ch = supabase.channel('teams')
       .on('postgres_changes', { event: '*', schema: 'prism', table: 'teams' }, load)
       .on('postgres_changes', { event: '*', schema: 'prism', table: 'team_members' }, load)
-      .subscribe()
-    return () => { supabase.removeChannel(ch) }
+      // Events sent while the socket was down are not replayed: fetch again on every (re)join and on return to the tab.
+      .subscribe(status => { if (status === 'SUBSCRIBED') load() })
+    const back = () => { if (document.visibilityState === 'visible') load() }
+    document.addEventListener('visibilitychange', back)
+    window.addEventListener('online', back)
+    return () => {
+      supabase.removeChannel(ch)
+      document.removeEventListener('visibilitychange', back)
+      window.removeEventListener('online', back)
+    }
   }, [load])
 
   useEffect(() => {
@@ -392,56 +427,5 @@ export function useTeams(me: string) {
 export type TeamApi = ReturnType<typeof useTeams>['api']
 
 export function seed(): State {
-  const t = today()
-  const d = (n: number) => addDays(t, n)
-  const projects: Project[] = [
-    { id: 'inbox', name: 'Entrada', color: '#5cb8ff' },
-    { id: 'launch', name: 'Lançamento Prism', color: '#9b8cff' },
-    { id: 'home', name: 'Casa', color: '#3dd6c3' },
-    { id: 'personal', name: 'Pessoal', color: '#e58ad6' },
-  ]
-  const k = (p: Partial<Task> & { title: string; projectId: string; id: string }) => blankTask(p)
-  const tasks: Task[] = [
-    k({ id: 'brief', title: 'Fechar briefing da landing', projectId: 'launch', priority: 1, tags: ['design'],
-      when: { kind: 'time', date: t, time: '10:00' }, durationMin: 60, deadline: d(1),
-      description: 'Público, proposta de valor e as três seções principais. Validar com a Ana antes de passar para o Bruno.' }),
-    k({ id: 'copy', title: 'Escrever textos da página inicial', projectId: 'launch', priority: 2, tags: ['conteúdo'],
-      status: { kind: 'progress', value: 40 }, when: { kind: 'window', start: d(0), end: d(4) }, deadline: d(5), durationMin: 180, dependsOn: [] }),
-    k({ id: 'build', title: 'Implementar landing em produção', projectId: 'launch', priority: 2, tags: ['dev'],
-      status: { kind: 'stages', stages: ['A fazer', 'Em desenvolvimento', 'Em revisão', 'Publicado'], current: 0 },
-      when: { kind: 'window', start: d(3), end: d(8) }, deadline: d(9), durationMin: 480, dependsOn: ['brief', 'copy'] }),
-    k({ id: 'b1', title: 'Hero com prévia do app', projectId: 'launch', parentId: 'build' }),
-    k({ id: 'b2', title: 'Seção de preços', projectId: 'launch', parentId: 'build' }),
-    k({ id: 'b3', title: 'Formulário de lista de espera', projectId: 'launch', parentId: 'build', status: { kind: 'check', done: true } }),
-    k({ id: 'review', title: 'Revisão semanal do lançamento', projectId: 'launch', priority: 3,
-      when: { kind: 'slot', date: d(1), from: '14:00', to: '15:00' }, durationMin: 60,
-      recurrence: { every: 1, unit: 'week', weekdays: [], anchor: 'schedule', until: null } }),
-    k({ id: 'rent', title: 'Pagar aluguel', projectId: 'home', priority: 1, tags: ['contas'],
-      when: { kind: 'date', date: d(-1) }, deadline: d(2),
-      recurrence: { every: 1, unit: 'month', weekdays: [], anchor: 'schedule', until: null } }),
-    k({ id: 'plants', title: 'Regar as plantas', projectId: 'home', tags: ['rotina'], when: { kind: 'date', date: t }, durationMin: 10,
-      recurrence: { every: 1, unit: 'week', weekdays: [1, 4], anchor: 'schedule', until: null } }),
-    k({ id: 'filter', title: 'Trocar filtro do purificador', projectId: 'home', when: { kind: 'date', date: d(12) },
-      recurrence: { every: 3, unit: 'month', weekdays: [], anchor: 'completion', until: null } }),
-    k({ id: 'book', title: 'Ler “Working in Public”', projectId: 'personal', tags: ['leitura'],
-      status: { kind: 'progress', value: 65 }, when: { kind: 'window', start: d(-3), end: d(10) } }),
-    k({ id: 'doctor', title: 'Marcar consulta de rotina', projectId: 'personal', priority: 2, tags: ['saúde'],
-      when: { kind: 'window', start: d(1), end: d(6) }, deadline: d(14) }),
-    k({ id: 'idea', title: 'Anotar ideias de integrações', projectId: 'inbox', description: 'Calendário, e-mail, Prism Finance.' }),
-    k({ id: 'receipt', title: 'Enviar comprovante para a contabilidade', projectId: 'inbox', tags: ['contas'],
-      dependsOn: ['rent'], when: { kind: 'date', date: d(1) } }),
-  ]
-  const automations: Automation[] = [
-    { id: 'a1', name: 'Após o briefing', enabled: true, trigger: { kind: 'task', taskId: 'brief' },
-      action: { title: 'Agendar sessão de fotos do produto', projectId: 'launch', inDays: 2, priority: 3, tags: ['design'] }, runs: 0 },
-    { id: 'a2', name: 'Contas pagas', enabled: true, trigger: { kind: 'tag', tag: 'contas' },
-      action: { title: 'Atualizar planilha no Prism', projectId: 'inbox', inDays: 0, priority: 4, tags: [] }, runs: 0 },
-  ]
-  const at = (h: number) => new Date(Date.now() - h * 3.6e6).toISOString()
-  const notes: Note[] = [
-    { id: 'n1', text: 'Ideias para o hero\nMostrar a linha do tempo de uma tarefa recorrente rolando para a próxima data.', color: '#9b8cff', pinned: true, updatedAt: at(1) },
-    { id: 'n2', text: 'Senha do wi-fi da Casa: prisma2026', color: '#3dd6c3', pinned: true, updatedAt: at(20) },
-    { id: 'n3', text: 'Perguntar à Carla se o comprovante precisa ir em PDF.', color: '#f7c04a', pinned: false, updatedAt: at(50) },
-  ]
-  return { tasks, projects, people: [], automations, notes, toast: null }
+  return { tasks: [], projects: [{ id: 'inbox', name: 'Entrada', color: '#5cb8ff' }], people: [], automations: [], notes: [], toast: null }
 }

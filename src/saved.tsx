@@ -1,23 +1,18 @@
 // A saved view's page: its tasks, plus the dialog that sets its rules.
 import { useRef, useState, type PointerEvent as PE, type ReactNode } from 'react'
 import {
-  type Priority, type SavedView, type Task, type ViewDue, type ViewGroup, type ViewSort, type ViewStatus,
-  WEEKDAYS, addDays, blankView, dateBucket, fmtDay, isDone, moveWhen, onDay, parseISO, projections, tableDays, today, uid, viewGroup, viewTasks,
+  type Priority, type SavedView, type Task, type ViewGroup,
+  addDays, blankView, dateBucket, fmtDay, isDone, moveWhen, onDay, parseISO, projections, tableDays, today, uid, viewGroup, viewTasks,
 } from './lib'
-import { ColorField, Select, type Opt } from './controls'
 import { Drop, Kanban, KanbanCol } from './sortable'
 import { GlyphButton, QuickAdd, TagChip, SortableTask, TaskList, TaskRow, type Ctx } from './tasks'
-import { Avatar, Dialog, Field, Icon, PRIORITY, Segmented, btnGhost, btnPrimary, colorFor, inputCls, tint, priorityOptions, projectIcon } from './ui'
-import { DUE, GROUP, SORT, STATUS, viewColor, viewWords } from './viewText'
+import { Avatar, Dialog, Icon, PRIORITY, btnGhost, btnPrimary, colorFor, projectIcon } from './ui'
+import { viewColor, viewWords } from './viewText'
+import { ViewPanel, setRule } from './viewPanel'
 import { Ghost, GhostToggle, Group, Header, MenuItem, NameField, ToolMenu, type View } from './views'
 
 type DayCol = [id: string, title: string, has: (t: Task) => boolean]
 interface Col { id: string; title: string; mark?: ReactNode; tasks: Task[] }
-
-const ANY = '*'
-const flip = <T,>(list: T[], x: T | typeof ANY) => x === ANY ? [] : list.includes(x) ? list.filter(y => y !== x) : [...list, x]
-const opts = <K extends string>(m: Record<K, string>, skip: K[] = []): Opt<K>[] =>
-  (Object.keys(m) as K[]).filter(k => !skip.includes(k)).map(k => ({ value: k, label: m[k][0].toUpperCase() + m[k].slice(1) }))
 
 const DATES: [string, string][] = [['late', 'Antes de hoje'], ['today', 'Hoje'], ['tomorrow', 'Amanhã'], ['week', 'Próximos 7 dias'], ['later', 'Mais tarde'], ['none', 'Sem data']]
 
@@ -25,6 +20,7 @@ const DATES: [string, string][] = [['late', 'Antes de hoje'], ['today', 'Hoje'],
 function columns(v: SavedView, tasks: Task[], ctx: Ctx): Col[] {
   const { state } = ctx
   const used = (get: (t: Task) => string[]) => [...new Set(tasks.flatMap(get))]
+  const not = v.not ?? {}
   const many = (ids: string[], get: (t: Task) => string[], make: (id: string) => Omit<Col, 'id' | 'tasks'>, none = '') => [
     ...ids.filter(Boolean).map(id => ({ id, ...make(id), tasks: tasks.filter(t => get(t).includes(id)) })),
     ...(none && tasks.some(t => !get(t).length) ? [{ id: 'none', title: none, tasks: tasks.filter(t => !get(t).length) }] : []),
@@ -39,7 +35,7 @@ function columns(v: SavedView, tasks: Task[], ctx: Ctx): Col[] {
       })
     }
     case 'person': {
-      const ids = v.people.length ? v.people : state.people.map(p => p.id).filter(id => !ctx.wide || tasks.some(t => t.assignees.includes(id)))
+      const ids = v.people.length ? v.people : state.people.map(p => p.id).filter(id => !not.people?.includes(id) && (!ctx.wide || tasks.some(t => t.assignees.includes(id))))
       // Someone who left the team may still hold tasks: without a filter, keep them reachable.
       const gone = v.people.length ? [] : used(t => t.assignees).filter(id => !ids.includes(id))
       return many([...ids, ...gone], t => t.assignees, id => {
@@ -57,7 +53,7 @@ function columns(v: SavedView, tasks: Task[], ctx: Ctx): Col[] {
       const cols = many(sections.map(s => s.id), t => sections.some(s => s.id === t.section) ? [t.section!] : [], id => ({ title: sections.find(s => s.id === id)!.name }), 'Sem seção')
       return cols.length ? cols : [{ id: 'none', title: 'Sem seção', tasks }]
     }
-    case 'priority': return ([1, 2, 3, 4] as Priority[]).filter(p => !v.priorities.length || v.priorities.includes(p)).map(p => ({
+    case 'priority': return ([1, 2, 3, 4] as Priority[]).filter(p => (!v.priorities.length || v.priorities.includes(p)) && !not.priorities?.includes(p)).map(p => ({
       id: String(p), title: PRIORITY[p].label, mark: <span style={{ color: PRIORITY[p].color }}><Icon name={PRIORITY[p].icon} /></span>, tasks: tasks.filter(t => t.priority === p),
     }))
     case 'date': return DATES.map(([id, title]) => ({ id, title, tasks: tasks.filter(t => dateBucket(t) === id) }))
@@ -69,8 +65,9 @@ function columns(v: SavedView, tasks: Task[], ctx: Ctx): Col[] {
 /** `group`: what the table's rows are, so the card shows the other side (tags under a project row, the project under a tag row). */
 /** `shown`: tasks of this cell; subtasks elsewhere (another person, day or filter) stay off the rail. */
 function TableTask({ task, ctx, under, group, shown }: { task: Task; ctx: Ctx; under?: boolean; group?: ViewGroup; shown: Set<string> }) {
-  const project = group === 'tag' ? ctx.state.projects.find(p => p.id === task.projectId) : undefined
-  const tags = group === 'project' || group === 'section' ? task.tags : []
+  // The rows already say one of these; the card shows the others.
+  const project = group === 'project' || group === 'section' ? undefined : ctx.state.projects.find(p => p.id === task.projectId)
+  const people = group === 'person' ? [] : task.assignees.map(id => ctx.state.people.find(p => p.id === id)).filter(p => !!p)
   const parent = !under && task.parentId ? ctx.state.tasks.find(t => t.id === task.parentId) : undefined // its parent isn't in the view
   const subs = task.ghostOf ? [] : ctx.state.tasks.filter(t => t.parentId === task.id && shown.has(t.id))
   const time = task.when?.kind === 'time' ? task.when.time : task.when?.kind === 'slot' ? task.when.from : null
@@ -84,15 +81,17 @@ function TableTask({ task, ctx, under, group, shown }: { task: Task; ctx: Ctx; u
         <span className={`line-clamp-2 break-words ${done ? 'text-white/35 line-through' : under ? 'text-white/65' : 'text-white/85'} ${subs.length ? 'font-medium' : ''}`}>
           {parent && <span className="text-white/35">{parent.title} › </span>}{task.title}
         </span>
-        {task.description && <span className="mt-0.5 line-clamp-2 text-xs leading-4 break-words text-white/40">{task.description}</span>}
-        {(tags.length > 0 || project) && <span className="mt-1.5 flex flex-wrap items-center gap-1">
-          {project && <span className="inline-flex max-w-full items-center gap-1 rounded-full py-px pr-2 pl-1.5 text-[11px] leading-4" style={{ background: tint(project.color, 14), color: project.color }}>
-            <Icon name={projectIcon(project, !!project.team)} className="size-3 shrink-0" /><span className="truncate">{project.name}</span></span>}
-          {tags.map(g => <TagChip key={g} tag={g} color={colorFor(g, task.projectId)} />)}
+        {(time || task.status.kind === 'subtasks' || task.tags.length > 0 || project || people.length > 0) && <span className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-ink-3 tabular-nums">
+          {time && <span>{time}</span>}
+          {task.status.kind === 'subtasks' && <span>{task.status.done} de {task.status.total}</span>}
+          {task.tags.length > 0 && <span className="flex flex-wrap items-center gap-1">
+            {task.tags.slice(0, 2).map(g => <TagChip key={g} tag={g} color={colorFor(g, task.projectId)} />)}
+            {task.tags.length > 2 && <span title={task.tags.slice(2).join(', ')}>+{task.tags.length - 2}</span>}
+          </span>}
+          {project && <span className="flex min-w-0 items-center gap-1"><span style={{ color: project.color }}><Icon name={projectIcon(project, !!project.team)} className="size-3" /></span><span className="truncate">{project.name}</span></span>}
+          {people.length > 0 && <span className="ml-auto flex -space-x-1.5">{people.map(p => <Avatar key={p.id} person={p} size="size-4" />)}</span>}
         </span>}
       </span>
-      {task.status.kind === 'subtasks' && <span className={`shrink-0 pt-px text-xs tabular-nums ${done ? 'text-white/35' : 'text-white/50'}`}>{task.status.done}/{task.status.total}</span>}
-      {time && <span className="shrink-0 pt-px text-xs text-white/40 tabular-nums">{time}</span>}
     </div>
     {subs.map(s => <TableTask key={s.id} task={s} ctx={ctx} under group={group} shown={shown} />)}
   </>
@@ -224,9 +223,10 @@ function movePatch(v: SavedView, t: Task, from: string, to: string, ctx: Ctx, ct
 export function SavedViewPage({ id, ctx: given, ctxFor, team, back, go }: { id: string; ctx: Ctx; ctxFor: (projectId: string) => Ctx; team?: string; back: View; go: (v: View) => void }) {
   const { state } = given
   const isNew = id === 'new'
-  const saved = isNew ? blankView() : state.views?.find(x => x.id === id)
-  const [form, setForm] = useState<SavedView | null>(isNew ? blankView : null) // null = dialog closed
+  const found = isNew ? blankView() : state.views?.find(x => x.id === id)
+  const [form, setForm] = useState<SavedView | null>(isNew ? blankView : null) // null = panel closed
   const [del, setDel] = useState(false)
+  const saved = found ?? form // removed by someone else while being edited: the draft survives
   if (!saved) return <p className="text-sm text-white/45">Esta visualização não existe mais.</p>
   const v = form ?? saved
   const set = (p: Partial<SavedView>) => setForm({ ...v, ...p })
@@ -236,8 +236,9 @@ export function SavedViewPage({ id, ctx: given, ctxFor, team, back, go }: { id: 
   // Only one team's tasks here (none of your own): marking each one as the team's says nothing.
   const spaces = new Set(tasks.map(t => state.projects.find(p => p.id === t.projectId)?.team?.id))
   const ctx: Ctx = { ...given, oneTeam: spaces.size === 1 && !spaces.has(undefined), only: new Set(viewTasks(v, state.tasks, undefined, true).map(t => t.id).filter(id => !tasks.some(t => t.id === id))) }
-  const count = `${tasks.length} tarefa${tasks.length === 1 ? '' : 's'}`
   const tableTasks = v.layout === 'table' ? viewTasks(v, state.tasks, undefined, true) : tasks
+  // The table's rows count subtasks too, so its header must as well.
+  const count = `${tableTasks.length} tarefa${tableTasks.length === 1 ? '' : 's'}`
   // Projected repeats only where the table has a day for them.
   const shownDays = v.due === 'today' ? [today()] : tableDays(v.weekdays)
   const ghosts = v.layout === 'table' && v.projections ? projections(tableTasks).filter(g => shownDays.some(d => onDay(g, d))) : []
@@ -249,12 +250,12 @@ export function SavedViewPage({ id, ctx: given, ctxFor, team, back, go }: { id: 
   const taskOf = (k: string) => tasks.find(t => t.id === k.split('\n')[1])
 
   const save = () => {
-    const view = { ...v, name, id: isNew ? uid() : v.id }
+    const view = { ...v, name, id: isNew || !found ? uid() : v.id }
     ctx.dispatch({ type: 'saveView', view })
-    if (isNew) go({ kind: 'view', id: view.id })
+    if (view.id !== id) go({ kind: 'view', id: view.id })
     else setForm(null)
   }
-  const close = () => isNew ? go(back) : setForm(null)
+  const close = () => isNew || !found ? go(back) : setForm(null)
   const duplicate = () => {
     const view = { ...v, id: uid(), name: `${name} (cópia)`, pinned: false }
     ctx.dispatch({ type: 'saveView', view })
@@ -265,79 +266,22 @@ export function SavedViewPage({ id, ctx: given, ctxFor, team, back, go }: { id: 
   const adder = (col: string) => {
     if (!['open', 'all'].includes(v.status) || v.due === 'late') return null
     if (group === 'date' && (['late', 'week', 'later'].includes(col) || (v.due === 'none' && col !== 'none'))) return null
+    const not = v.not ?? {}
     const person = group === 'person' ? (col === 'none' ? undefined : col) : v.people.includes('') ? undefined : v.people[0]
-    const projectId = group === 'project' ? col : v.projects.length ? v.projects[0] : ctx.wide ? 'inbox' : state.projects[0]?.id
+    const free = (ctx.wide ? [{ id: 'inbox' }, ...state.projects] : state.projects).find(p => !not.projects?.includes(p.id))?.id
+    const projectId = group === 'project' ? col : v.projects.length ? v.projects[0] : free
+    // An unassigned task would vanish where "Sem responsável" is excluded.
+    if (!projectId || not.projects?.includes(projectId) || (!person && not.people?.includes(''))) return null
     if (!state.projects.some(p => p.id === projectId) || (person && !ctxFor(projectId).state.people.some(p => p.id === person))) return null
     if (group === 'tag' && col === 'none' && v.tags.length) return null
     const tags = [...(v.tagMode === 'all' ? v.tags : group === 'tag' ? [] : v.tags.slice(0, 1)), ...(group === 'tag' && col !== 'none' ? [col.slice(1)] : [])]
     const date = group === 'date' ? (col === 'today' ? today() : col === 'tomorrow' ? addDays(today(), 1) : undefined) : v.due === 'today' || v.due === 'week' ? today() : undefined
+    const priority = group === 'priority' ? Number(col) as Priority : v.priorities.length ? Math.max(...v.priorities) as Priority
+      : ([4, 3, 2, 1] as Priority[]).find(p => !not.priorities?.includes(p))
     return <QuickAdd ctx={ctxFor(projectId)} projectId={projectId} section={group === 'section' && col !== 'none' ? col : undefined} date={date}
-      assignees={person ? [person] : []} tags={tags} priority={group === 'priority' ? Number(col) as Priority : v.priorities.length ? Math.max(...v.priorities) as Priority : undefined} />
+      assignees={person ? [person] : []} tags={tags} priority={priority} />
   }
 
-  const allTags = [...new Set([...state.tasks.flatMap(t => t.tags), ...Object.keys(state.tagColors ?? {}), ...v.tags])].sort()
-  const any = (label: string): Opt<string> => ({ value: ANY, label })
-  // Picked but gone (deleted, left the team): still listed, so it can be unpicked.
-  const lost = (picked: string[], known: string[], label?: string): Opt<string>[] => picked.filter(x => !known.includes(x)).map(x => ({ value: x, label: label ?? x.split('@')[0] }))
-  const sel = (xs: string[]) => xs.length ? xs : [ANY]
-  // Only `form` is drafted: the page behind previews it, and closing the dialog drops it.
-  const config = form && (
-    <Dialog title={isNew ? 'Nova visualização' : 'Configurar visualização'} onClose={close} footer={<>
-      <span className="mr-auto self-center text-xs text-white/45 tabular-nums">{count}</span>
-      <button type="button" className={btnGhost} onClick={close}>Cancelar</button>
-      <button type="button" className={btnPrimary} onClick={save}>{isNew ? 'Criar visualização' : 'Salvar alterações'}</button>
-    </>}>
-      <div className="-mx-5 -my-4 max-h-[58vh] space-y-4 overflow-y-auto px-5 py-4">
-        <Field label="Nome">
-          <input autoFocus className={inputCls} aria-label="Nome da visualização" placeholder={w.name} value={v.name} onChange={e => set({ name: e.target.value })} onKeyDown={e => e.key === 'Enter' && save()} />
-        </Field>
-        <Field label="Cor do ícone">
-          <ColorField value={viewColor(v, state)} onChange={color => set({ color })} ariaLabel="Cor do ícone" />
-        </Field>
-        <Field label="Projetos">
-          <Select<string> ariaLabel="Projetos" searchable multi={sel(v.projects)} onChange={x => set({ projects: flip(v.projects, x) })}
-            options={[any('Qualquer projeto'), ...lost(v.projects, state.projects.map(p => p.id), 'Projeto removido'), ...state.projects.map(p => ({ value: p.id, label: p.name, icon: projectIcon(p, !!team), color: p.color, hint: p.team?.name }))]} />
-        </Field>
-        {(state.people.length > 0 || v.people.length > 0) && <Field label="Responsáveis">
-          <Select<string> ariaLabel="Responsáveis" multi={sel(v.people)} onChange={x => set({ people: flip(v.people, x) })}
-            options={[any('Qualquer pessoa'), { value: '', label: 'Sem responsável' }, ...lost(v.people, ['', ...state.people.map(p => p.id)]), ...state.people.map(p => ({ value: p.id, label: p.name, avatar: <Avatar person={p} bare /> }))]} />
-        </Field>}
-        <Field label="Etiquetas">
-          <Select<string> ariaLabel="Etiquetas" searchable multi={sel(v.tags)} onChange={x => set({ tags: flip(v.tags, x) })}
-            options={[any('Qualquer etiqueta'), ...allTags.map(g => ({ value: g, label: g, icon: 'tag' as const, color: colorFor(g) }))]} />
-          {v.tags.length > 1 && <Segmented value={v.tagMode} options={[{ value: 'all', label: 'Com todas' }, { value: 'any', label: 'Com alguma' }]} onChange={tagMode => set({ tagMode })} />}
-        </Field>
-        <div className="grid gap-4 sm:grid-cols-2">
-          <Field label="Situação"><Select<ViewStatus> ariaLabel="Situação" value={v.status} options={opts(STATUS)} onChange={status => set({ status })} /></Field>
-          <Field label="Data"><Select<ViewDue> ariaLabel="Data" value={v.due} options={opts(DUE)} onChange={due => set({ due })} /></Field>
-        </div>
-        <Field label="Prioridade">
-          <Select<Priority | typeof ANY> ariaLabel="Prioridade" multi={v.priorities.length ? v.priorities : [ANY]}
-            options={[{ value: ANY, label: 'Qualquer prioridade' }, ...priorityOptions]} onChange={x => set({ priorities: flip(v.priorities, x) })} />
-        </Field>
-        <div className="border-t border-white/[0.06]" />
-        <Field label="Layout">
-          <Segmented value={v.layout} options={[{ value: 'list', label: 'Lista vertical' }, { value: 'board', label: 'Colunas horizontais' }, { value: 'table', label: 'Tabela por dia' }]} onChange={layout => set({ layout })} />
-        </Field>
-        {v.layout === 'table' && <Field label="Dias">
-          <div className="flex gap-1">
-            {[1, 2, 3, 4, 5, 6, 0].map(i => {
-              const on = !!v.weekdays?.includes(i)
-              return <button key={i} type="button" aria-pressed={on} aria-label={WEEKDAYS[i]} onClick={() => set({ weekdays: on ? v.weekdays!.filter(x => x !== i) : [...(v.weekdays ?? []), i] })}
-                className={`h-8 flex-1 rounded-[8px] text-xs ${on ? 'bg-iris text-on' : 'bg-white/[0.04] text-white/50 hover:text-white'}`}>{WEEKDAYS[i].slice(0, 3)}</button>
-            })}
-          </div>
-          <Segmented value={v.flip ? 'rows' : 'cols'} options={[{ value: 'cols', label: 'Dias nas colunas' }, { value: 'rows', label: 'Dias nas linhas' }]} onChange={x => set({ flip: x === 'rows' })} />
-          <p className="text-xs text-white/40">{v.weekdays?.length ? 'Mostra estes dias da semana atual.' : 'Nenhum marcado: os próximos 7 dias a partir de hoje.'}</p>
-        </Field>}
-        <div className="grid gap-4 sm:grid-cols-2">
-          <Field label={{ list: 'Agrupamento', board: 'Colunas', table: v.flip ? 'Colunas' : 'Linhas' }[v.layout]}><Select<ViewGroup> ariaLabel="Agrupamento" value={group} onChange={g => set({ group: g })}
-            options={opts(GROUP, [...(v.layout !== 'list' ? ['none' as const] : []), ...(v.layout === 'table' ? ['date' as const] : []), ...(v.projects.length === 1 ? [] : ['section' as const])])} /></Field>
-          <Field label="Ordem"><Select<ViewSort> ariaLabel="Ordem" value={v.sort} options={opts(SORT)} onChange={sort => set({ sort })} /></Field>
-        </div>
-      </div>
-    </Dialog>
-  )
   // Table: a week, or just its picked weekdays (only today for a "today" view); tasks outside it keep their own columns.
   const days = shownDays
   const dayCols = ([
@@ -346,17 +290,28 @@ export function SavedViewPage({ id, ctx: given, ctxFor, team, back, go }: { id: 
     ['later', 'Depois', t => !['none', 'late'].includes(dateBucket(t)) && !days.some(d => onDay(t, d))],
     ['none', 'Sem data', t => dateBucket(t) === 'none'],
   ] as DayCol[]).filter(([id, , has]) => days.includes(id) || tableTasks.some(has))
-  const nothing = <p className="py-4 text-sm text-white/45">Nenhuma tarefa combina com estas regras. Ajuste os filtros em Mais ações, Configurar visualização.</p>
+  // With nothing left, offer to drop the exclusion that is hiding the most.
+  const worst = tasks.length ? undefined : (['projects', 'tags', 'people', 'priorities'] as const)
+    .flatMap(k => (v.not?.[k] ?? []).map(x => ({ k, x, n: viewTasks({ ...v, ...setRule(v, k, x, null) }, state.tasks).length })))
+    .filter(r => r.n).sort((a, b) => b.n - a.n)[0]
+  const worstName = worst && (worst.k === 'projects' ? state.projects.find(p => p.id === worst.x)?.name ?? 'projeto removido'
+    : worst.k === 'priorities' ? `prioridade ${PRIORITY[worst.x as Priority].label.toLowerCase()}`
+    : worst.k === 'people' ? (worst.x ? state.people.find(p => p.id === worst.x)?.name ?? String(worst.x).split('@')[0] : 'sem responsável') : String(worst.x))
+  const nothing = worst ? <div className="py-4 text-sm text-white/45">
+    <p>Nenhuma tarefa sobrou. A exclusão de {worstName} está escondendo {worst.n}.</p>
+    <button type="button" className={`${btnGhost} mt-2 border border-white/10`} onClick={() => {
+      const view = { ...v, ...setRule(v, worst.k, worst.x, null) }
+      if (form) setForm(view); else ctx.dispatch({ type: 'saveView', view })
+    }}>Parar de excluir {worstName}</button>
+  </div> : <p className="py-4 text-sm text-white/45">Nenhuma tarefa combina com estas regras. Ajuste os filtros em Mais ações, Configurar visualização.</p>
 
   return (
     <>
-      <Header title={form ? name : <NameField key={name} label="Nome da visualização" value={name} onSave={n => ctx.dispatch({ type: 'saveView', view: { ...saved, name: n } })} />} icon={v.layout} color={viewColor(v, state)}
+      <Header title={form ? name : <NameField key={name} label="Nome da visualização" value={name} onSave={n => ctx.dispatch({ type: 'saveView', view: { ...saved, name: n } })} />} mark={viewColor(v, state)}
         sub={<>{team && `${team}, `}{count}</>}>
         {!isNew && v.layout === 'table' && <GhostToggle on={!!saved.projections} onChange={on => ctx.dispatch({ type: 'saveView', view: { ...saved, projections: on } })} />}
         {!isNew && <ToolMenu icon="more" label="Mais ações">
           <MenuItem icon={<Icon name="settings" className="size-4 text-ink-3" />} onClick={() => setForm(saved)}>Configurar visualização</MenuItem>
-          {!team && <MenuItem icon={<Icon name={saved.pinned ? 'unpin' : 'pin'} className="size-4 text-ink-3" />}
-            onClick={() => ctx.dispatch({ type: 'saveView', view: { ...saved, pinned: !saved.pinned } })}>{saved.pinned ? 'Tirar da barra lateral' : 'Fixar na barra lateral'}</MenuItem>}
           {saved.layout === 'table' && <MenuItem icon={<Icon name="reset" className="size-4 text-ink-3" />} onClick={() => ctx.dispatch({ type: 'saveView', view: { ...saved, flip: !saved.flip } })}>{saved.flip ? 'Dias nas colunas' : 'Dias nas linhas'}</MenuItem>}
           <MenuItem icon={<Icon name="plus" className="size-4 text-ink-3" />} onClick={duplicate}>Duplicar</MenuItem>
           <MenuItem danger icon={<Icon name="trash" className="size-4 text-ink-3" />} onClick={() => setDel(true)}>Excluir visualização</MenuItem>
@@ -400,7 +355,7 @@ export function SavedViewPage({ id, ctx: given, ctxFor, team, back, go }: { id: 
         {group === 'none' || !tasks.length ? <><TaskList tasks={tasks} ctx={ctx} showProject />{group === 'none' && adder('all')}</>
           : cols.filter(c => c.tasks.length).map(c => <Group key={c.id} title={c.title} count={c.tasks.length}><TaskList tasks={c.tasks} ctx={ctx} showProject={showProject} />{adder(c.id)}</Group>)}
       </>}
-      {config}
+      {form && <ViewPanel v={form} set={set} ctx={ctx} team={team} isNew={isNew} gone={!found} count={count} onSave={save} onClose={close} />}
       {del && <Dialog title="Excluir visualização" onClose={() => setDel(false)} footer={<>
         <button type="button" className={btnGhost} onClick={() => setDel(false)}>Cancelar</button>
         <button type="button" autoFocus className={`${btnPrimary} !bg-coral`} onClick={() => { go(back); ctx.dispatch({ type: 'removeView', id }) }}>Excluir visualização</button>
