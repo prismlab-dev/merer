@@ -15,9 +15,17 @@ export function viewWords(v: SavedView, s: State) {
   const projects = v.projects.map(id => s.projects.find(p => p.id === id)?.name ?? 'projeto removido')
   const people = v.people.map(id => id ? s.people.find(p => p.id === id)?.name ?? id.split('@')[0] : 'ninguém')
   const priorities = [...v.priorities].sort().map(p => PRIORITY[p].label.toLowerCase())
+  const not = v.not ?? {}
+  const except = [
+    ...(not.projects ?? []).map(id => s.projects.find(p => p.id === id)?.name ?? 'projeto removido'),
+    ...(not.tags ?? []),
+    ...(not.people ?? []).map(id => id ? s.people.find(p => p.id === id)?.name ?? id.split('@')[0] : 'sem responsável'),
+    ...[...not.priorities ?? []].sort().map(p => `prioridade ${PRIORITY[p].label.toLowerCase()}`),
+  ]
   return {
+    except: join(except, 'e'),
     projects: join(projects), people: join(people), tags: join(v.tags, v.tagMode === 'all' ? 'e' : 'ou'), priorities: join(priorities),
-    name: [...projects, ...people, ...v.tags].slice(0, 3).join(', ') || 'Nova visualização', // offered until the user types one
+    name: [...projects, ...people, ...v.tags].slice(0, 3).join(', ') || (except.length ? `Tudo menos ${join(except.slice(0, 3), 'e')}` : 'Nova visualização'), // offered until the user types one
   }
 }
 
@@ -25,7 +33,7 @@ export function describeView(v: SavedView, s: State) {
   const w = viewWords(v, s), g = viewGroup(v)
   return [
     `Tarefas ${STATUS[v.status]}`, v.due !== 'any' && DUE[v.due], w.projects && `de ${w.projects}`, w.people && `para ${w.people}`, w.tags && `com ${w.tags}`,
-    w.priorities && `prioridade ${w.priorities}`, `${{ list: 'em lista', board: 'em colunas', table: 'em tabela' }[v.layout]}${g === 'none' ? '' : ' ' + GROUP[g]}`,
+    w.priorities && `prioridade ${w.priorities}`, w.except && `exceto ${w.except}`, `${{ list: 'em lista', board: 'em colunas', table: 'em tabela' }[v.layout]}${g === 'none' ? '' : ' ' + GROUP[g]}`,
   ].filter(Boolean).join(', ')
 }
 

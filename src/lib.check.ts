@@ -1,6 +1,6 @@
 // Run: node src/lib.check.ts
 import assert from 'node:assert/strict'
-import { moveWhen, nextDate, occurrences, parseQuick, stepStatus, isDone, blankTask, blankView, blockers, dateBucket, onDay, projections, tableDays, viewGroup, viewTasks, type Recurrence } from './lib.ts'
+import { dropWhen, lanes, moveWhen, nextDate, occurrences, parseQuick, stepStatus, isDone, blankTask, blankView, blockers, dateBucket, onDay, projections, tableDays, viewGroup, viewTasks, type Recurrence } from './lib.ts'
 
 const r = (p: Partial<Recurrence>): Recurrence => ({ every: 1, unit: 'day', weekdays: [], anchor: 'schedule', until: null, ...p })
 assert.equal(nextDate(r({ unit: 'month' }), '2026-01-31'), '2026-02-28') // clamps month end
@@ -8,6 +8,13 @@ assert.equal(nextDate(r({ unit: 'week', weekdays: [1, 4] }), '2026-11-19'), '202
 assert.equal(nextDate(r({ every: 3 }), '2026-12-30'), '2027-01-02')
 assert.deepEqual(moveWhen({ kind: 'window', start: '2026-11-01', end: '2026-11-05' }, '2026-11-10'), { kind: 'window', start: '2026-11-10', end: '2026-11-14' })
 assert.equal(occurrences({ kind: 'date', date: '2026-11-01' }, r({ until: '2026-11-03' }), 10).length, 3)
+
+const slot = { kind: 'slot', date: '2026-11-01', from: '14:10', to: '15:10' } as const
+assert.deepEqual(dropWhen(slot, '2026-11-02', 851), { ...slot, date: '2026-11-02' }) // sideways keeps 14:10
+assert.deepEqual(dropWhen(slot, '2026-11-01', 9 * 60 + 8), { ...slot, from: '09:15', to: '10:15' })
+assert.deepEqual(dropWhen(slot, '2026-11-01', 1430), { ...slot, from: '22:45', to: '23:45' }) // stays inside the day
+assert.deepEqual(dropWhen(slot, '2026-11-02', null), { kind: 'date', date: '2026-11-02' })
+assert.deepEqual(dropWhen({ kind: 'date', date: '2026-11-01' }, '2026-11-01', 600), { kind: 'time', date: '2026-11-01', time: '10:00' })
 
 const p = parseQuick('Revisar contrato amanhã 14h p1 #Casa @contas +ana 1,5h', '2026-11-19')
 assert.deepEqual(p, { title: 'Revisar contrato', date: '2026-11-20', time: '14:00', priority: 1, project: 'Casa', tags: ['contas'], people: ['ana'], durationMin: 90 })
@@ -41,6 +48,10 @@ assert.deepEqual(ids({ status: 'done' }), ['c'])
 assert.deepEqual(ids({ due: 'late' }), ['a'])
 assert.deepEqual(ids({ due: 'week' }), ['b'])
 assert.equal(dateBucket(vt[0], '2026-11-20'), 'late')
+assert.deepEqual(ids({ not: { tags: ['ui'] } }), ['b']) // the subtasks of an excluded task go with it
+assert.deepEqual(ids({ projects: ['x'], tags: ['dev'], not: { tags: ['dev'] } }), []) // exclusion beats inclusion
+assert.deepEqual(ids({ not: { people: ['bia'] } }), ['a', 'a1', 'b'])
+assert.deepEqual(ids({ not: { projects: ['y'], priorities: [1] } }), [])
 assert.equal(viewGroup(blankView({ layout: 'board', projects: ['x'] })), 'section')
 assert.equal(viewGroup(blankView({ group: 'section' })), 'project')
 console.log('lib ok')
@@ -67,3 +78,6 @@ assert.deepEqual(projections([rep]).map(t => t.when!.kind === 'date' && t.when!.
   assert.deepEqual(viewTasks(blankView({ group: 'project', sort: 'title' }), g).map(t => t.id), ['gc', 'p'])
   console.log('grandchild ok')
 }
+
+// agenda: overlaps split into lanes, a free lane is reused, a later block gets the full width again
+assert.deepEqual(lanes([[600, 660], [630, 700], [660, 690], [900, 930]]), [{ lane: 0, of: 2 }, { lane: 1, of: 2 }, { lane: 0, of: 2 }, { lane: 0, of: 1 }])

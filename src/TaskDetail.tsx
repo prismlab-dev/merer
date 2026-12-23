@@ -5,16 +5,19 @@ import {
 } from './lib'
 import { GlyphButton, QuickAdd, TaskRow, type Ctx } from './tasks'
 import { Check, DateField, NumberField, Popover, Select, type DatePreset, Slider, TimeField } from './controls'
-import { Avatar, Field, Icon, PALETTE, StatusGlyph, projectIcon, priorityOptions, Segmented, btnGhost, btnPrimary, colorFor, inputCls, tint, WhenLabel, type IconName } from './ui'
+import { Avatar, Field, Icon, PALETTE, PlainFields, projectIcon, priorityOptions, Segmented, btnPrimary, colorFor, inputCls, tint, WhenLabel, type IconName } from './ui'
 
 export function TaskDetail({ task, ctx, team, onClose }: { task: Task; ctx: Ctx; team?: { name: string; color: string }; onClose: () => void }) {
   const { state, dispatch } = ctx
   const set = (patch: Partial<Task>) => dispatch({ type: 'update', id: task.id, patch })
   const project = state.projects.find(p => p.id === task.projectId)
+  const section = project?.sections?.find(s => s.id === task.section)
   const parent = state.tasks.find(t => t.id === task.parentId)
   const subs = state.tasks.filter(t => t.parentId === task.id)
-  const t = today()
   const creator = team && task.createdBy ? state.people.find(p => p.id === task.createdBy) ?? { id: task.createdBy, name: task.createdBy.split('@')[0] } : null
+  const [more, setMore] = useState<HTMLButtonElement | null>(null)
+  const [menu, setMenu] = useState(false)
+  const projectName = project && (project.id === 'inbox' ? 'Caixa de entrada' : project.name)
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => e.key === 'Escape' && onClose()
@@ -22,100 +25,82 @@ export function TaskDetail({ task, ctx, team, onClose }: { task: Task; ctx: Ctx;
     return () => window.removeEventListener('keydown', onKey)
   }, [onClose])
 
-  const stats: [string, IconName, string | null][] = [
-    ['Status', isDone(task.status) ? 'done' : 'progress', task.status.kind === 'check' ? (task.status.done ? 'Concluída' : 'Aberta')
-      : task.status.kind === 'progress' ? `${task.status.value}%`
-      : task.status.kind === 'subtasks' ? `${task.status.done}/${task.status.total}` : task.status.stages[task.status.current]],
-    ['Prazo em', 'deadline', task.deadline ? dayCount(diffDays(t, task.deadline)) : null],
-    ['Duração', 'duration', task.durationMin ? fmtDuration(task.durationMin) : null],
-    task.recurrence ? ['Concluída', 'repeat', `${task.completions}×`] : ['Subtarefas', 'subtasks', subs.length ? `${subs.filter(s => isDone(s.status)).length}/${subs.length}` : null],
-  ]
+  // Phones get the date up front; on wider screens the rows say it.
+  const t = today()
+  const overdue = task.deadline ? -diffDays(t, task.deadline) : 0
+  const late = task.when ? diffDays(span(task.when)[1], t) : 0
+  const hero = isDone(task.status) ? null : overdue > 0 ? { big: `${overdue}d`, tone: 'text-coral' } : late > 0 ? { big: `${late}d`, tone: 'text-coral' }
+    : task.when && late === 0 ? { big: 'Hoje', tone: 'text-lagoon' } : null
 
   return (
-    <div className="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto bg-black/60 px-3 py-[6vh] backdrop-blur-[2px]" onMouseDown={e => e.target === e.currentTarget && onClose()}>
-      <div role="dialog" aria-modal="true" aria-label={task.title} className="rise w-full max-w-4xl rounded-2xl border border-white/[0.08] bg-surface text-white shadow-[0_24px_50px_-24px_rgba(0,0,0,0.9)]">
-        <header className="flex items-center gap-3 border-b border-white/[0.06] px-5 py-3.5">
-          <span className="flex min-w-0 flex-1 items-center gap-2 text-xs text-white/45">
-            <StatusGlyph status={task.status} priority={task.priority} blocked={blockers(task, state.tasks).length > 0 && !isDone(task.status)} size={16} />
-            {parent ? 'Subtarefa de' : 'Tarefa de'}
-            {project && <Chip color={project.color} icon={projectIcon(project, !!team)}>{project.id === 'inbox' ? 'Caixa de entrada' : project.name}</Chip>}
-            {team && <>do<Chip color={team.color} icon="users">{team.name}</Chip></>}
+    <div className="fade fixed inset-0 z-50 flex justify-end bg-black/60" onMouseDown={e => e.target === e.currentTarget && onClose()}>
+      <div role="dialog" aria-modal="true" aria-label={task.title} className="slide h-full w-full max-w-[800px] overflow-y-auto overscroll-contain border-l border-line bg-surface text-white">
+        <header className="sticky top-0 z-10 flex items-center gap-4 border-b border-line bg-surface px-5 py-4 text-xs text-ink-2 sm:px-6">
+          <span className="min-w-0 flex-1 truncate">
+            {parent ? <>Subtarefa de <button type="button" className="hover:text-white hover:underline" onClick={() => ctx.open(parent.id)}>{parent.title}</button></>
+              : <>{projectName}{section && `, ${section.name}`}</>}
+            {team && ` · ${team.name}`}
           </span>
-          <button type="button" aria-label="Fechar" onClick={onClose} className="grid size-8 place-items-center rounded-full border border-white/[0.1] text-white/60 hover:text-white">
-            <Icon name="x" className="size-4" />
-          </button>
+          <button ref={setMore} type="button" aria-expanded={menu} className="hover:text-white" onClick={() => setMenu(!menu)}>Mais ações</button>
+          <Popover anchor={more} open={menu} onClose={() => setMenu(false)} width={180}>
+            <button type="button" className="flex w-full items-center gap-2.5 px-3 py-2.5 text-left text-sm text-coral hover:bg-white/[0.06]" onClick={() => { dispatch({ type: 'remove', id: task.id }); onClose() }}>
+              <Icon name="trash" className="size-3.5" />Excluir tarefa
+            </button>
+          </Popover>
+          <button type="button" className="hover:text-white" onClick={onClose}>Fechar</button>
         </header>
 
-        <div className="grid gap-0 md:grid-cols-[1fr_320px]">
-          <section className="min-w-0 space-y-5 p-5">
-            <div className="flex items-start gap-3">
-              <div className="pt-1.5"><GlyphButton task={task} ctx={ctx} size={22} /></div>
-              <div className="min-w-0 flex-1">
-                <input value={task.title} onChange={e => set({ title: e.target.value })} aria-label="Título"
-                  className="w-full bg-transparent text-xl font-semibold tracking-[-0.01em] outline-none" />
-                <textarea value={task.description} onChange={e => set({ description: e.target.value })} rows={1} placeholder="Descrição"
-                  className="mt-1 max-h-48 min-h-6 w-full resize-none overflow-y-auto field-sizing-content bg-transparent text-sm leading-relaxed text-white/70 outline-none placeholder:text-white/25" />
-              </div>
+        <section className="px-5 py-6 sm:px-8">
+          {hero && <p className="mb-3 sm:hidden"><span className={`block text-3xl font-bold tabular-nums ${hero.tone}`}>{hero.big}</span>
+            <span className="text-xs text-ink-3">{overdue > 0 && `venceu ${fmtDay(task.deadline!)}`}{overdue > 0 && task.when && ' · '}{task.when && <>fazer <WhenLabel w={task.when} /></>}</span></p>}
+          <div className="flex items-start gap-3">
+            <div className="pt-[5px]"><GlyphButton task={task} ctx={ctx} /></div>
+            <textarea value={task.title} rows={1} aria-label="Título" onChange={e => set({ title: e.target.value.replace(/\n/g, ' ') })}
+              onKeyDown={e => e.key === 'Enter' && e.preventDefault()}
+              className="min-w-0 flex-1 resize-none field-sizing-content bg-transparent text-2xl leading-[30px] font-bold tracking-[-0.01em] outline-none" />
+          </div>
+          <textarea value={task.description} onChange={e => set({ description: e.target.value })} rows={1} placeholder="Descrição"
+            className="mt-2.5 min-h-5 w-full resize-none field-sizing-content bg-transparent text-sm leading-5 text-ink-2 outline-none placeholder:text-ink-4" />
+
+          <PlainFields value>
+            <div className="mt-3 space-y-2.5 text-[13px] leading-5">
+              <StatusEditor status={task.status} onChange={status => set({ status })} />
+              <WhenEditor task={task} set={set} />
+              <DeadlineEditor task={task} set={set} />
+              <DurationEditor task={task} set={set} />
+              <RecurrenceEditor task={task} set={set} />
+              <Field label="Prioridade">
+                <Select<Priority> ariaLabel="Prioridade" value={task.priority} onChange={priority => set({ priority })}
+                  options={priorityOptions.map(o => ({ ...o, ink: o.value === 4 ? undefined : o.color }))} />
+              </Field>
+              {state.people.length > 0 && <Field label={task.assignees.length > 1 ? 'Responsáveis' : 'Responsável'}>
+                <Select<string> ariaLabel="Responsáveis" multi={task.assignees} placeholder="Ninguém" searchable
+                  options={state.people.map(p => ({ value: p.id, label: p.name, avatar: <Avatar person={p} size="size-5" bare /> }))}
+                  onChange={id => set({ assignees: task.assignees.includes(id) ? task.assignees.filter(x => x !== id) : [...task.assignees, id] })} />
+              </Field>}
+              <Field label={project?.sections?.length ? 'Projeto e seção' : 'Projeto'}>
+                <Select ariaLabel="Projeto" searchable value={task.projectId} onChange={projectId => set({ projectId, section: null })}
+                  options={state.projects.map(p => ({ value: p.id, label: p.name, icon: projectIcon(p, !!team), color: p.color }))} />
+                {!!project?.sections?.length && <Select<string> ariaLabel="Seção" value={task.section ?? ''} onChange={s => set({ section: s || null })}
+                  options={[{ value: '', label: 'Sem seção' }, ...project.sections.map(s => ({ value: s.id, label: s.name }))]} />}
+              </Field>
+              <Field label="Etiquetas">
+                <TagEditor tags={task.tags} projectId={task.projectId} all={[...new Set([...state.tasks.flatMap(x => x.tags), ...Object.keys(state.tagColors ?? {})])]} onChange={tags => set({ tags })} />
+              </Field>
+              <DependencyEditor task={task} ctx={ctx} />
+              <TaskAutomations task={task} ctx={ctx} />
+              {creator && <Field label="Criada por">{creator.name}</Field>}
             </div>
+          </PlainFields>
 
-            <StatusEditor status={task.status} onChange={status => set({ status })} />
-
-            <Field label="Subtarefas" hint={subs.length ? `${subs.filter(s => isDone(s.status)).length} de ${subs.length}` : undefined}>
-              <div className="rounded-xl border border-white/[0.06] px-3">
-                {subs.map(s => <TaskRow key={s.id} task={s} ctx={ctx} />)}
-                <QuickAdd ctx={ctx} projectId={task.projectId} parentId={task.id} />
-              </div>
-            </Field>
-
-            <DependencyEditor task={task} ctx={ctx} />
-            <TaskAutomations task={task} ctx={ctx} />
-          </section>
-
-          <aside className="space-y-5 border-t border-white/[0.06] p-5 md:border-t-0 md:border-l">
-            <Field label="Projeto">
-              <Select ariaLabel="Projeto" searchable value={task.projectId} onChange={projectId => set({ projectId, section: null })}
-                options={state.projects.map(p => ({ value: p.id, label: p.name, icon: projectIcon(p, !!team), color: p.color }))} />
-            </Field>
-            {!!state.projects.find(p => p.id === task.projectId)?.sections?.length && <Field label="Seção">
-              <Select<string> ariaLabel="Seção" value={task.section ?? ''} onChange={s => set({ section: s || null })}
-                options={[{ value: '', label: 'Sem seção' }, ...state.projects.find(p => p.id === task.projectId)!.sections!.map(s => ({ value: s.id, label: s.name }))]} />
-            </Field>}
-            <Field label="Prioridade">
-              <Select<Priority> ariaLabel="Prioridade" value={task.priority} onChange={priority => set({ priority })}
-                options={priorityOptions} />
-            </Field>
-            <WhenEditor task={task} set={set} />
-            <DeadlineEditor task={task} set={set} />
-            <DurationEditor task={task} set={set} />
-            <RecurrenceEditor task={task} set={set} />
-            <Field label="Etiquetas">
-              <TagEditor tags={task.tags} projectId={task.projectId} all={[...new Set([...state.tasks.flatMap(x => x.tags), ...Object.keys(state.tagColors ?? {})])]} onChange={tags => set({ tags })} />
-            </Field>
-            {state.people.length > 0 && <Field label="Responsáveis">
-              <Select<string> ariaLabel="Responsáveis" multi={task.assignees} icon="users" placeholder="Atribuir a…" searchable
-                options={state.people.map(p => ({ value: p.id, label: p.name, avatar: <Avatar person={p} size="size-5" bare /> }))}
-                onChange={id => set({ assignees: task.assignees.includes(id) ? task.assignees.filter(x => x !== id) : [...task.assignees, id] })} />
-            </Field>}
-          </aside>
-        </div>
-
-        <footer className="flex items-center gap-4 border-t border-white/[0.06] px-5 py-3">
-          {creator && <span title={`Criada por ${creator.name}`} className="flex shrink-0 items-center gap-1.5 border-r border-white/[0.06] pr-4 text-xs text-white/45">
-            <Avatar person={creator} size="size-4" bare />Criada por <span className="text-white/70">{creator.name}</span>
-          </span>}
-          <dl className="flex min-w-0 flex-1 flex-wrap items-center gap-x-4 gap-y-1.5 text-xs">
-            {stats.map(([k, icon, v]) => (
-              <div key={k} title={k} className={`flex items-center gap-1.5 ${v ? 'text-white/70' : 'text-white/25'}`}
-                style={k === 'Prazo em' && task.deadline && diffDays(t, task.deadline) < 0 && !isDone(task.status) ? { color: PALETTE.coral } : undefined}>
-                <dt><Icon name={icon} className="size-3.5" /><span className="sr-only">{k}</span></dt>
-                <dd className="tabular-nums">{v ?? '—'}</dd>
-              </div>
-            ))}
-          </dl>
-          <button type="button" className={btnGhost} onClick={() => { dispatch({ type: 'remove', id: task.id }); onClose() }}>
-            <Icon name="trash" className="size-3.5" />Excluir
-          </button>
-        </footer>
+          <h3 className="mt-6 border-b border-line pb-2 text-[13px] font-semibold">
+            Subtarefas{subs.length > 0 && <span className="ml-2 font-normal text-ink-3">{subs.filter(s => isDone(s.status)).length} de {subs.length}</span>}
+          </h3>
+          <div className="[&>*]:border-b [&>*]:border-white/[0.06]">
+            {subs.map(s => <div key={s.id}><TaskRow task={s} ctx={ctx} showProject={false} inParent /></div>)}
+            <div><QuickAdd ctx={ctx} projectId={task.projectId} parentId={task.id} /></div>
+          </div>
+        </section>
       </div>
     </div>
   )
@@ -134,22 +119,21 @@ function StatusEditor({ status, onChange }: { status: Status; onChange: (s: Stat
     return { kind, stages, current: done ? stages.length - 1 : 0 }
   }
   return (
-    <Field label="Tipo de status">
-      <Segmented value={status.kind} onChange={k => onChange(convert(k))}
-        options={[{ value: 'check', label: 'Checklist' }, { value: 'progress', label: 'Progresso' }, { value: 'stages', label: 'Etapas' }, { value: 'subtasks', label: 'Subtarefas' }]} />
-      {status.kind === 'check' && <p className="text-xs text-white/40">Aberta ou concluída. Clique no círculo para marcar.</p>}
-      {status.kind === 'subtasks' && <p className="text-xs text-white/40">
-        {status.total ? `${status.done} de ${status.total} concluídas.` : 'Adicione subtarefas abaixo.'} Conclui quando todas forem feitas; se for recorrente, elas reabrem no próximo ciclo.
-      </p>}
+    <Field label="Status">
+      <div className="flex flex-wrap gap-1">
+        {([['check', 'Checklist'], ['progress', 'Progresso'], ['stages', 'Etapas'], ['subtasks', 'Subtarefas']] as const).map(([k, label]) =>
+          <button key={k} type="button" aria-pressed={k === status.kind} onClick={() => k !== status.kind && onChange(convert(k))}
+            className={`rounded-full border px-2.5 py-0.5 text-xs ${k === status.kind ? 'border-iris bg-iris text-on' : 'border-line hover:border-white/30'}`}>{label}</button>)}
+      </div>
       {status.kind === 'progress' && (
-        <div className="flex items-center gap-3">
+        <div className="flex basis-full items-center gap-3">
           <Slider ariaLabel="Progresso" min={0} max={100} step={5} value={status.value} marks={[25, 50, 75]} format={v => `${v}%`}
             color={status.value >= 100 ? PALETTE.lagoon : PALETTE.iris} onChange={value => onChange({ ...status, value })} />
           <span className="w-10 text-right text-sm tabular-nums">{status.value}%</span>
         </div>
       )}
       {status.kind === 'stages' && (
-        <div className="space-y-2">
+        <div className="basis-full space-y-2">
           <ol className="flex flex-wrap items-center gap-1">
             {status.stages.map((s, i) => (
               <li key={i} className="flex items-center gap-1">
@@ -210,24 +194,22 @@ function WhenEditor({ task, set }: { task: Task; set: (p: Partial<Task>) => void
     ]
   const marks = task.deadline ? [{ date: task.deadline, color: PALETTE.coral, label: 'Prazo' }] : undefined
   const win = w?.kind === 'window'
+  const late = w && !isDone(task.status) ? diffDays(span(w)[1], t) : 0
   return (
-    <Field label="Quando fazer" hint={w && <WhenLabel w={w} />}>
+    <Field label="Quando fazer" hint={late > 0 && <span className="text-coral">atrasada há {late}d</span>}>
       <Select<When['kind'] | 'none'> ariaLabel="Tipo de data" value={kind} onChange={change}
         options={WHEN_KINDS.map(k => ({ ...k, color: k.value === 'none' ? undefined : PALETTE.azure }))} />
       {w && (
-        <div className="grid grid-cols-2 gap-2">
+        <>
           {win
-            ? <div className="col-span-2"><DateField mode="range" ariaLabel="Janela" presets={presets} value={[w.start, w.end]} marks={marks}
-              onChange={([start, end]) => set({ when: { ...w, start, end } })} /></div>
-            : <div className="col-span-2">
-              <DateField ariaLabel="Dia" presets={presets} value={w.date} marks={marks} onChange={d => d && set({ when: { ...w, date: d } })} />
-            </div>}
-          {w.kind === 'time' && <div className="col-span-2"><TimeField ariaLabel="Horário" value={w.time} onChange={time => set({ when: { ...w, time } })} /></div>}
+            ? <DateField mode="range" ariaLabel="Janela" presets={presets} value={[w.start, w.end]} marks={marks} onChange={([start, end]) => set({ when: { ...w, start, end } })} />
+            : <DateField ariaLabel="Dia" presets={presets} value={w.date} marks={marks} onChange={d => d && set({ when: { ...w, date: d } })} />}
+          {w.kind === 'time' && <TimeField ariaLabel="Horário" value={w.time} onChange={time => set({ when: { ...w, time } })} />}
           {w.kind === 'slot' && <>
             <TimeField ariaLabel="Das" value={w.from} onChange={from => set({ when: { ...w, from, to: w.to > from ? w.to : from } })} />
             <TimeField ariaLabel="Até" value={w.to} relativeTo={w.from} onChange={to => set({ when: { ...w, to } })} />
           </>}
-        </div>
+        </>
       )}
     </Field>
   )
@@ -251,10 +233,10 @@ function DeadlineEditor({ task, set }: { task: Task; set: (p: Partial<Task>) => 
     { label: '+1 mês', icon: 'deadline', at: addDays(from, 30) },
   ]
   return (
-    <Field label="Prazo final" hint={d && dayCount(diffDays(t, d))}>
+    <Field label="Prazo" hint={d && <span className={diffDays(t, d) < 0 ? 'text-coral' : ''}>{diffDays(t, d) < 0 ? `venceu há ${-diffDays(t, d)}d` : dayCount(diffDays(t, d))}</span>}>
       <DateField ariaLabel="Prazo" icon="deadline" placeholder="Sem prazo" clearable presets={presets} value={d} onChange={deadline => set({ deadline })}
         marks={task.when ? [{ date: from, color: PALETTE.iris, label: 'Fim do plano' }] : undefined} />
-      {note && <p className={`text-xs ${tone}`}>{note}</p>}
+      {note && tone !== 'text-ink-3' && d! >= t && <p className={`basis-full text-xs ${tone}`}>{note}</p>}
     </Field>
   )
 }
@@ -306,6 +288,7 @@ function RecurrenceEditor({ task, set }: { task: Task; set: (p: Partial<Task>) =
   const unit = (u: Unit) => r!.every > 1 ? { day: 'dias', week: 'semanas', month: 'meses', year: 'anos' }[u] : { day: 'dia', week: 'semana', month: 'mês', year: 'ano' }[u]
   return (
     <Field label="Repetir" hint={r && task.when && <>
+      {task.completions > 0 && <span className="mr-2">Concluída {task.completions}×</span>}
       <button ref={setAnchor} type="button" aria-expanded={peek} onClick={() => setPeek(!peek)}
         className="rounded-md px-1.5 py-0.5 text-[11px] text-white/45 hover:bg-white/[0.06] hover:text-white aria-expanded:bg-white/[0.06] aria-expanded:text-white">Próximas</button>
       <Popover anchor={anchor} open={peek} onClose={() => setPeek(false)} width={300}><SeriesTable when={task.when} rec={r} /></Popover>
@@ -343,7 +326,7 @@ function SeriesTable({ when, rec }: { when: When; rec: Recurrence }) {
     <div>
       <p className="px-3 pt-2.5 pb-2 text-xs text-white/50">Próximas ocorrências · {rec.anchor === 'completion' ? 'estimadas se concluir no dia' : fmtRecurrence(rec)}</p>
         <table className="w-full text-sm tabular-nums">
-          <thead className="bg-raised text-left text-[11px] tracking-wider text-white/40 uppercase">
+          <thead className="bg-raised text-left text-xs text-ink-3">
             <tr><th className="px-3 py-2 font-medium">#</th><th className="px-3 py-2 font-medium">Quando</th><th className="px-3 py-2 text-right font-medium">Em</th></tr>
           </thead>
           <tbody>
@@ -363,7 +346,7 @@ function SeriesTable({ when, rec }: { when: When; rec: Recurrence }) {
 function TagEditor({ tags, projectId, all, onChange }: { tags: string[]; projectId: string; all: string[]; onChange: (t: string[]) => void }) {
   const options = [...new Set([...all, ...tags])].sort().map(t => ({ value: t, label: t, icon: 'tag' as const, color: colorFor(t, projectId) }))
   return (
-    <Select<string> ariaLabel="Etiquetas" multi={tags} options={options} placeholder="Adicionar etiqueta" icon="tag" createNoun="etiqueta"
+    <Select<string> ariaLabel="Etiquetas" multi={tags} options={options} placeholder="Nenhuma" createNoun="etiqueta"
       onChange={t => onChange(tags.includes(t) ? tags.filter(x => x !== t) : [...tags, t])}
       onCreate={label => { const v = label.replace(/^@/, '').trim(); if (v && !tags.includes(v)) onChange([...tags, v]) }} />
   )
@@ -383,27 +366,20 @@ function DependencyEditor({ task, ctx }: { task: Task; ctx: Ctx }) {
   const set = (dependsOn: string[]) => ctx.dispatch({ type: 'update', id: task.id, patch: { dependsOn } })
   const waiting = blockers(task, all)
   return (
-    <Field label="Depende de" hint={deps.length ? (waiting.length ? `${waiting.length} pendente${waiting.length > 1 ? 's' : ''}` : 'liberada') : undefined}>
-      <div className="space-y-1">
-        {deps.map(d => (
-          <div key={d.id} className="flex items-center gap-2.5 rounded-[10px] border border-white/[0.06] px-3 py-2 text-sm">
-            <span className={`size-2 rounded-full ${isDone(d.status) ? 'bg-lagoon' : 'bg-saffron'}`} />
-            <button className="min-w-0 flex-1 truncate text-left hover:underline" onClick={() => ctx.open(d.id)}>{d.title}</button>
-            <span className="text-xs text-white/40">{isDone(d.status) ? 'Concluída' : 'Pendente'}</span>
-            <button aria-label={`Remover dependência ${d.title}`} className="text-ink-3 hover:text-white" onClick={() => set(task.dependsOn.filter(x => x !== d.id))}><Icon name="x" className="size-3.5" /></button>
-          </div>
-        ))}
-        <Select<string> ariaLabel="Adicionar dependência" icon="link" searchable value={undefined} placeholder="Adicionar tarefa que precisa vir antes…"
-          emptyText="Nenhuma tarefa disponível" onChange={id => set([...task.dependsOn, id])}
-          options={options.map(o => {
-            const p = ctx.state.projects.find(x => x.id === o.projectId)
-            return { value: o.id, label: o.title, icon: 'hash' as const, color: p?.color, hint: p?.name }
-          })} />
-        <p className="text-xs text-white/40">
-          {deps.length ? 'Fica bloqueada até todas acima serem concluídas.' : 'Sem dependências: pode ser feita a qualquer momento.'}
-          {dependents.length > 0 && ` Libera: ${dependents.map(d => d.title).join(', ')}.`}
-        </p>
-      </div>
+    <Field label="Depende de" hint={deps.length ? (waiting.length ? <span className="text-saffron">{waiting.length} pendente{waiting.length > 1 ? 's' : ''}</span> : 'liberada') : undefined}>
+      {deps.map(d => (
+        <span key={d.id} className="flex min-w-0 items-center gap-1">
+          <button type="button" className={`min-w-0 truncate text-left hover:underline ${isDone(d.status) ? 'text-ink-3 line-through' : ''}`} onClick={() => ctx.open(d.id)}>{d.title}</button>
+          <button type="button" aria-label={`Remover dependência ${d.title}`} className="text-ink-3 hover:text-white" onClick={() => set(task.dependsOn.filter(x => x !== d.id))}><Icon name="x" className="size-3" /></button>
+        </span>
+      ))}
+      <Select<string> ariaLabel="Adicionar dependência" searchable value={undefined} placeholder={deps.length ? 'Adicionar…' : 'Nada, pode ser feita agora'} width={320}
+        emptyText="Nenhuma tarefa disponível" onChange={id => set([...task.dependsOn, id])}
+        options={options.map(o => {
+          const p = ctx.state.projects.find(x => x.id === o.projectId)
+          return { value: o.id, label: o.title, icon: 'hash' as const, color: p?.color, hint: p?.name }
+        })} />
+      {dependents.length > 0 && <p className="basis-full text-xs text-ink-3">Libera: {dependents.map(d => d.title).join(', ')}</p>}
     </Field>
   )
 }
@@ -412,6 +388,7 @@ function TaskAutomations({ task, ctx }: { task: Task; ctx: Ctx }) {
   const rules = ctx.state.automations.filter(a => a.trigger.kind === 'task' && a.trigger.taskId === task.id)
   const [title, setTitle] = useState('')
   const [inDays, setInDays] = useState('1')
+  const [editing, setEditing] = useState(false)
   const add = () => {
     if (!title.trim()) return
     ctx.dispatch({ type: 'saveAutomation', automation: {
@@ -422,21 +399,21 @@ function TaskAutomations({ task, ctx }: { task: Task; ctx: Ctx }) {
   }
   return (
     <Field label="Ao concluir">
-      <div className="space-y-1">
+      <div className="w-full space-y-1.5">
         {rules.map(a => (
-          <div key={a.id} className="flex items-center gap-2.5 rounded-[10px] border border-white/[0.06] px-3 py-2 text-sm">
+          <div key={a.id} className="flex items-center gap-2">
             <Icon name="bolt" className={`size-3.5 ${a.enabled ? 'text-saffron' : 'text-ink-4'}`} />
             <span className="min-w-0 flex-1 truncate">Criar “{a.action.title}”{a.action.inDays !== null && <span className="text-white/45"> para {fmtDay(addDays(today(), a.action.inDays))}</span>}</span>
             <button aria-label="Remover automação" className="text-ink-3 hover:text-white" onClick={() => ctx.dispatch({ type: 'removeAutomation', id: a.id })}><Icon name="x" className="size-3.5" /></button>
           </div>
         ))}
-        <div className="flex flex-wrap gap-2">
-          <input className={`${inputCls} min-w-40 flex-1`} value={title} placeholder="Criar tarefa…" aria-label="Tarefa a criar"
+        {!editing ? <button type="button" className="block text-ink-3 hover:text-white" onClick={() => setEditing(true)}>Criar uma tarefa…</button> : <div className="flex flex-wrap items-center gap-2">
+          <input autoFocus className={`${inputCls} min-w-40 flex-1`} value={title} placeholder="Criar tarefa…" aria-label="Tarefa a criar"
             onChange={e => setTitle(e.target.value)} onKeyDown={e => e.key === 'Enter' && add()} />
           <Select<string> ariaLabel="Data da nova tarefa" compact icon="calendar" value={inDays} onChange={setInDays}
             options={IN_DAYS.map(([v, l]) => ({ value: v === null ? '' : String(v), label: l }))} />
           <button type="button" className={btnPrimary} disabled={!title.trim()} onClick={add}>Criar regra</button>
-        </div>
+        </div>}
       </div>
     </Field>
   )

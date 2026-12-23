@@ -1,28 +1,30 @@
 import { useState, type CSSProperties, type ReactNode } from 'react'
-import { DndContext, DragOverlay, KeyboardSensor, PointerSensor, closestCenter, pointerWithin, type CollisionDetection, useDraggable, useDroppable, useSensor, useSensors } from '@dnd-kit/core'
-import { SortableContext, sortableKeyboardCoordinates, useSortable, verticalListSortingStrategy } from '@dnd-kit/sortable'
+import { DndContext, DragOverlay, KeyboardSensor, MouseSensor, PointerSensor, TouchSensor, closestCenter, pointerWithin, type CollisionDetection, type DndContextProps, type KeyboardCoordinateGetter, useDraggable, useDroppable, useSensor, useSensors } from '@dnd-kit/core'
+import { SortableContext, sortableKeyboardCoordinates, useSortable, verticalListSortingStrategy, rectSortingStrategy } from '@dnd-kit/sortable'
 import { CSS } from '@dnd-kit/utilities'
 
 // Drag starts after 5px so a plain click still opens the row; Space picks it up from the keyboard (Enter stays "open").
 const KEYS = { start: ['Space'], cancel: ['Escape'], end: ['Space', 'Enter'] }
 
-export function Sortable({ ids, onMove, children }: { ids: string[]; onMove: (from: string, to: string) => void; children: ReactNode }) {
-  const sensors = useSensors(
-    useSensor(PointerSensor, { activationConstraint: { distance: 5 } }),
-    useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates, keyboardCodes: KEYS }),
-  )
+export function Sortable({ ids, onMove, grid, children }: { grid?: boolean; ids: string[]; onMove: (from: string, to: string) => void; children: ReactNode }) {
+  // Grids have no handle: on touch, press and hold to drag so a swipe still scrolls.
+  const pointer = useSensor(PointerSensor, { activationConstraint: { distance: 5 } })
+  const mouse = useSensor(MouseSensor, { activationConstraint: { distance: 5 } })
+  const touch = useSensor(TouchSensor, { activationConstraint: { delay: 250, tolerance: 5 } })
+  const keyboard = useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates, keyboardCodes: KEYS })
+  const sensors = useSensors(...(grid ? [mouse, touch] : [pointer]), keyboard)
   return (
     <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={({ active, over }) => over && active.id !== over.id && onMove(String(active.id), String(over.id))}>
-      <SortableContext items={ids} strategy={verticalListSortingStrategy}>{children}</SortableContext>
+      <SortableContext items={ids} strategy={grid ? rectSortingStrategy : verticalListSortingStrategy}>{children}</SortableContext>
     </DndContext>
   )
 }
 
-export function useRow(id: string) {
+export function useRow(id: string, grid = false) {
   const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({ id })
   const style: CSSProperties = {
     // Vertical lists only: dropping x keeps a sideways drag from overflowing (and scrolling) the container.
-    transform: CSS.Translate.toString(transform && { ...transform, x: 0 }), transition,
+    transform: CSS.Translate.toString(transform && (grid ? transform : { ...transform, x: 0 })), transition,
     ...(isDragging && { position: 'relative', zIndex: 10, cursor: 'grabbing' }),
   }
   // Drop dnd-kit's role/tabIndex so the row keeps its own.
@@ -31,17 +33,19 @@ export function useRow(id: string) {
 }
 
 // Innermost zone wins: a card dropped on another card targets that card, not the column around it.
-const innermost: CollisionDetection = args => pointerWithin(args).sort((a, b) => area(a.data?.droppableContainer.rect.current) - area(b.data?.droppableContainer.rect.current))
+// Keyboard drags have no pointer: the top of the held item stands in for it.
+const innermost: CollisionDetection = args => pointerWithin(args.pointerCoordinates ? args : { ...args, pointerCoordinates: { x: args.collisionRect.left + args.collisionRect.width / 2, y: args.collisionRect.top + 1 } }).sort((a, b) => area(a.data?.droppableContainer.rect.current) - area(b.data?.droppableContainer.rect.current))
 const area = (r?: { width: number; height: number } | null) => r ? r.width * r.height : Infinity
 
-/** Free drag between drop zones (e.g. days): onDrop(itemId, zoneId). */
-export function Board({ onDrop, children }: { onDrop: (item: string, zone: string) => void; children: ReactNode }) {
+/** Free drag between drop zones (e.g. days): onDrop(itemId, zoneId). On touch, press and hold to drag; a swipe still scrolls. */
+export function Board({ onDrop, keys, children, ...props }: Omit<DndContextProps, 'sensors' | 'collisionDetection'> & { onDrop?: (item: string, zone: string) => void; keys?: KeyboardCoordinateGetter }) {
   const sensors = useSensors(
-    useSensor(PointerSensor, { activationConstraint: { distance: 5 } }),
-    useSensor(KeyboardSensor, { keyboardCodes: KEYS }),
+    useSensor(MouseSensor, { activationConstraint: { distance: 5 } }),
+    useSensor(TouchSensor, { activationConstraint: { delay: 250, tolerance: 5 } }),
+    useSensor(KeyboardSensor, { coordinateGetter: keys, keyboardCodes: KEYS }),
   )
   return (
-    <DndContext sensors={sensors} collisionDetection={innermost} onDragEnd={({ active, over }) => over && onDrop(String(active.id), String(over.id))}>
+    <DndContext sensors={sensors} collisionDetection={innermost} onDragEnd={({ active, over }) => over && onDrop?.(String(active.id), String(over.id))} {...props}>
       {children}
     </DndContext>
   )

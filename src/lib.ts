@@ -150,6 +150,20 @@ export function moveWhen(w: When, date: string): When {
   return { ...w, date }
 }
 
+export const toMin = (hhmm: string) => Number(hhmm.slice(0, 2)) * 60 + Number(hhmm.slice(3))
+const fromMin = (m: number) => `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`
+
+/** A When dropped on the agenda: `minute` is where its top landed, null = the all-day row. Snaps to 15 min, slots keep their length. */
+export function dropWhen(w: When, date: string, minute: number | null): When {
+  if (w.kind === 'window') return moveWhen(w, date)
+  if (minute === null) return { kind: 'date', date }
+  const len = w.kind === 'slot' ? toMin(w.to) - toMin(w.from) : 0
+  const old = w.kind === 'slot' ? toMin(w.from) : w.kind === 'time' ? toMin(w.time) : null
+  // Within half a step of where it was: a sideways move keeps an off-grid time like 14:10.
+  const at = old !== null && Math.abs(minute - old) < 7.5 ? old : Math.max(0, Math.min(Math.round(minute / 15) * 15, Math.floor((1439 - len) / 15) * 15))
+  return w.kind === 'slot' ? { kind: 'slot', date, from: fromMin(at), to: fromMin(at + len) } : { kind: 'time', date, time: fromMin(at) }
+}
+
 /** Upcoming occurrences, for the series preview. */
 export function occurrences(w: When, r: Recurrence, count: number): When[] {
   const out: When[] = [w]
@@ -272,6 +286,7 @@ export type ViewStatus = 'open' | 'moving' | 'blocked' | 'done' | 'all'
 export type ViewDue = 'any' | 'late' | 'today' | 'week' | 'none'
 export type ViewGroup = 'none' | 'section' | 'project' | 'person' | 'tag' | 'priority' | 'date'
 export type ViewSort = 'date' | 'deadline' | 'priority' | 'title'
+export type ViewNot = Partial<{ projects: string[]; people: string[]; tags: string[]; priorities: Priority[] }>
 /** A filter + layout the user named. Empty lists mean "any"; '' in people means "no assignee". */
 export interface SavedView {
   id: string
@@ -282,12 +297,13 @@ export interface SavedView {
   tags: string[]
   tagMode: 'all' | 'any'
   priorities: Priority[]
+  not?: ViewNot // hidden even when they match the rest; their subtasks go with them
   due: ViewDue
   layout: 'list' | 'board' | 'table' // table: rows by group, one column per day
   group: ViewGroup
   sort: ViewSort
   color?: string // icon only; unset follows the first project or tag
-  pinned?: boolean // shown in the sidebar; personal views only
+  pinned?: boolean // unused: the sidebar lists every view
   projections?: boolean // also show the next repeats of recurring tasks, faded
   weekdays?: number[] // table only, 0=dom … 6=sáb; unset = the next 7 days
   flip?: boolean // table only: days as rows, groups as columns
@@ -302,6 +318,18 @@ export const viewGroup = (v: SavedView): ViewGroup =>
   : (v.group === 'none' && v.layout !== 'list') || (v.group === 'date' && v.layout === 'table') ? (v.projects.length === 1 ? 'section' : 'project')
   : v.group
 
+export function excluded(not: ViewNot | undefined, t: Task, all: Task[]): boolean {
+  if (!not) return false
+  const seen = new Set<string>() // a parent cycle from a bad sync must not hang the page
+  for (let x: Task | undefined = t; x && !seen.has(x.id); x = all.find(p => p.id === x!.parentId)) {
+    seen.add(x.id)
+    const { projectId, assignees, tags, priority } = x
+    if (not.projects?.includes(projectId) || not.priorities?.includes(priority) || not.tags?.some(g => tags.includes(g))
+      || not.people?.some(p => p ? assignees.includes(p) : !assignees.length)) return true
+  }
+  return false
+}
+
 function inView(v: SavedView, t: Task, all: Task[], ref: string) {
   const done = isDone(t.status)
   if (v.status === 'done' ? !done : v.status !== 'all' && done) return false
@@ -311,6 +339,7 @@ function inView(v: SavedView, t: Task, all: Task[], ref: string) {
   if (v.people.length && !v.people.some(p => p ? t.assignees.includes(p) : !t.assignees.length)) return false
   if (v.tags.length && !(v.tagMode === 'all' ? v.tags.every(g => t.tags.includes(g)) : v.tags.some(g => t.tags.includes(g)))) return false
   if (v.priorities.length && !v.priorities.includes(t.priority)) return false
+  if (excluded(v.not, t, all)) return false
   const [s, e] = t.when ? span(t.when) : ['', '']
   const within = (to: string) => (!!s && s <= to && e >= ref) || (!!t.deadline && t.deadline >= ref && t.deadline <= to)
   switch (v.due) {
@@ -361,3 +390,21 @@ export const onDay = (t: Task, day: string) => (!!t.when && span(t.when)[0] <= d
 
 /** Free-form sticky note; the first line reads as its title. */
 export interface Note { id: string; text: string; color: string; pinned: boolean; updatedAt: string }
+
+/** Side-by-side lanes for overlapping [start, end] blocks: each block's lane and how many its cluster needs. */
+export function lanes(spans: [number, number][]) {
+  const out = spans.map(() => ({ lane: 0, of: 1 }))
+  let group: number[] = [], ends: number[] = [], until = 0
+  const close = () => { group.forEach(i => out[i].of = ends.length); group = []; ends = [] }
+  for (const i of spans.map((_, i) => i).sort((a, b) => spans[a][0] - spans[b][0])) {
+    const [s, e] = spans[i]
+    if (s >= until) close()
+    const free = ends.findIndex(x => x <= s)
+    out[i].lane = free < 0 ? ends.length : free
+    ends[out[i].lane] = e
+    group.push(i)
+    until = Math.max(until, e)
+  }
+  close()
+  return out
+}

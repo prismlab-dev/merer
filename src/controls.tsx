@@ -1,8 +1,8 @@
 // Own replacements for native form controls. One floating layer (Popover) backs Select, DateField, TimeField and Tip.
-import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent as KE, type ReactNode } from 'react'
+import { useContext, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent as KE, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { WEEKDAYS, addDays, fmtDay, parseISO, today } from './lib'
-import { DateRange, Icon, PALETTE, type IconName } from './ui'
+import { DateRange, Icon, PALETTE, PlainFields, type IconName } from './ui'
 
 // ---------- floating layer ----------
 function useAnchorRect(anchor: HTMLElement | null, open: boolean) {
@@ -18,8 +18,9 @@ function useAnchorRect(anchor: HTMLElement | null, open: boolean) {
   return rect
 }
 
-export function Popover({ anchor, open, onClose, children, width, minWidth }:
-  { anchor: HTMLElement | null; open: boolean; onClose: () => void; children: ReactNode; width?: number; minWidth?: boolean }) {
+/** `sheet`: on phones it comes up from the bottom edge instead of hanging off the anchor. */
+export function Popover({ anchor, open, onClose, children, width, minWidth, sheet }:
+  { anchor: HTMLElement | null; open: boolean; onClose: () => void; children: ReactNode; width?: number; minWidth?: boolean; sheet?: boolean }) {
   const rect = useAnchorRect(anchor, open)
   const panel = useRef<HTMLDivElement>(null)
   const [h, setH] = useState(0)
@@ -42,9 +43,12 @@ export function Popover({ anchor, open, onClose, children, width, minWidth }:
   const below = window.innerHeight - rect.bottom
   const top = below < h + 12 && rect.top > below ? rect.top - h - 6 : rect.bottom + 6
   const left = Math.max(8, Math.min(rect.left, window.innerWidth - Math.max(w, minWidth ? rect.width : 0) - 8))
+  // From a side panel a `sheet` opens beside it, so it doesn't cover what was already picked.
+  const side = sheet ? anchor?.closest("aside")?.getBoundingClientRect() : undefined
+  const beside = side && side.left > w + 16 ? { top: Math.max(8, Math.min(rect.top, window.innerHeight - h - 8)), left: side.left - w - 8 } : undefined
   return createPortal(
-    <div ref={panel} className="pop fixed z-[80] overflow-hidden rounded-xl border border-white/[0.1] bg-raised shadow-[0_20px_45px_-20px_rgba(0,0,0,0.85)]"
-      style={{ top, left, width: minWidth ? undefined : w, minWidth: minWidth ? Math.max(w, rect.width) : undefined }}>
+    <div ref={panel} className={`pop fixed z-[80] overflow-hidden rounded-xl border border-white/[0.1] bg-raised shadow-[0_20px_45px_-20px_rgba(0,0,0,0.85)] ${sheet ? 'max-sm:!top-auto max-sm:!bottom-0 max-sm:!left-0 max-sm:!w-full max-sm:rounded-b-none' : ''}`}
+      style={{ top, left, ...beside, width: minWidth ? undefined : w, minWidth: minWidth ? Math.max(w, rect.width) : undefined }}>
       {children}
     </div>,
     document.body,
@@ -54,18 +58,26 @@ export function Popover({ anchor, open, onClose, children, width, minWidth }:
 /** The closed state shared by every popover field. */
 function Trigger({ open, onClick, children, icon, color, ariaLabel, compact, setRef, placeholder }:
   { open: boolean; onClick: () => void; children?: ReactNode; icon?: IconName; color?: string; ariaLabel: string; compact?: boolean; setRef: (el: HTMLButtonElement | null) => void; placeholder?: string }) {
+  // Callers pass `cond && node` lists, so an array of falses is still empty.
+  const filled = Array.isArray(children) ? children.some(Boolean) : !!children
+  if (useContext(PlainFields)) return (
+    <button ref={setRef} type="button" aria-label={ariaLabel} aria-haspopup="dialog" aria-expanded={open} onClick={onClick}
+      className="-mx-1.5 max-w-full min-w-0 rounded-md px-1.5 text-left hover:bg-white/[0.06] aria-expanded:bg-white/[0.06]">
+      <span className={`block truncate ${filled ? 'text-white' : 'text-ink-3'}`}>{filled ? children : placeholder}</span>
+    </button>
+  )
   return (
     <button ref={setRef} type="button" aria-label={ariaLabel} aria-haspopup="dialog" aria-expanded={open} onClick={onClick}
       className={`flex min-w-0 items-center gap-2 rounded-[10px] border text-left text-sm transition-colors ${compact ? 'px-2.5 py-1.5' : 'w-full px-3 py-2'} ${open ? 'border-iris/60 bg-white/[0.05]' : 'border-white/[0.08] bg-white/[0.03] hover:border-white/20'}`}>
       {icon && <span style={{ color }} className={color ? '' : 'text-ink-3'}><Icon name={icon} className="size-4" /></span>}
-      <span className={`min-w-0 flex-1 truncate ${children ? 'text-white' : 'text-white/35'}`}>{children ?? placeholder}</span>
+      <span className={`min-w-0 flex-1 truncate ${filled ? 'text-white' : 'text-white/35'}`}>{filled ? children : placeholder}</span>
       <svg viewBox="0 0 24 24" className={`size-3.5 shrink-0 text-ink-3 transition-transform ${open ? 'rotate-180' : ''}`} fill="none" stroke="currentColor" strokeWidth={2}><path d="m6 9 6 6 6-6" /></svg>
     </button>
   )
 }
 
 // ---------- Select (menu suspenso) ----------
-export interface Opt<V> { value: V; label: string; avatar?: ReactNode; icon?: IconName; color?: string; swatch?: string; hint?: string }
+export interface Opt<V> { value: V; label: string; ink?: string; avatar?: ReactNode; icon?: IconName; color?: string; swatch?: string; hint?: string }
 
 /**
  * One menu for every choice. `multi` keeps it open and toggles values (onChange gets the toggled one);
@@ -81,6 +93,7 @@ export function Select<V extends string | number | null>({ value, multi, options
   const [q, setQ] = useState('')
   const [hi, setHi] = useState(0)
   const list = useRef<HTMLDivElement>(null)
+  const plain = useContext(PlainFields)
   const search = searchable ?? (options.length > 8 || !!onCreate)
   const needle = q.trim().toLowerCase()
   const shown = needle ? options.filter(o => o.label.toLowerCase().includes(needle)) : options
@@ -112,8 +125,9 @@ export function Select<V extends string | number | null>({ value, multi, options
     <>
       <Trigger open={open} setRef={setAnchor} onClick={() => { if (open) return close(); setHi(Math.max(0, options.findIndex(o => o.value === value))); setOpen(true) }} ariaLabel={ariaLabel} compact={compact}
         icon={chosen.length ? undefined : cur?.icon ?? (cur?.swatch ? undefined : icon)} color={cur?.color} placeholder={placeholder}>
-        {cur && <span className="flex items-center gap-2">{cur.swatch && mark(cur)}{cur.label}</span>}
-        {chosen.length > 0 && (
+        {cur && (plain ? <span style={{ color: cur.ink }}>{cur.label}</span> : <span className="flex items-center gap-2">{cur.swatch && mark(cur)}{cur.label}</span>)}
+        {plain && chosen.length > 0 && chosen.map((o, i) => <span key={String(o.value)}>{i > 0 && <span className="text-ink-3"> · </span>}<span style={{ color: o.avatar ? undefined : o.color }}>{o.label}</span></span>)}
+        {!plain && chosen.length > 0 && (
           <span className="flex flex-wrap gap-1">
             {chosen.map(o => (
               <span key={String(o.value)} className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-xs text-white"
@@ -124,7 +138,7 @@ export function Select<V extends string | number | null>({ value, multi, options
           </span>
         )}
       </Trigger>
-      <Popover anchor={anchor} open={open} onClose={close} width={width} minWidth={!width}>
+      <Popover anchor={anchor} open={open} onClose={close} width={width ?? (plain ? 240 : undefined)} minWidth={!width && !plain}>
         <div onKeyDown={onKey} role="listbox" aria-multiselectable={!!multi} aria-label={ariaLabel} tabIndex={-1} ref={el => { if (el && !search) el.focus() }} className="outline-none">
           {search && (
             <label className="flex items-center gap-2 border-b border-white/[0.06] px-3 py-2 text-white/40">

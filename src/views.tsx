@@ -1,4 +1,4 @@
-import { createContext, useContext, useState, type CSSProperties, type ReactNode } from 'react'
+import { createContext, useContext, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import {
   type Automation, type Priority, type Task, IN_DAYS, projections, projectMembers, addDays, iso, blockers, diffDays, fmtDay, fmtDuration, isDone, moveWhen, parseISO, progressOf, span, today, uid, viewTasks, WEEKDAYS,
@@ -7,12 +7,13 @@ import { describeView, viewColor } from './viewText'
 import { QuickAdd, QuickAddModal, SortableTask, TaskList, TaskRow, type Ctx } from './tasks'
 import { Board, Drop, Kanban, KanbanCol, Sortable, useDrag, useRow } from './sortable'
 import { Check, DateField, Popover, Select, Tip } from './controls'
+import { Agenda } from './agenda'
 import { Avatar, Dialog, Field, Icon, btnGhost, PALETTE, projectIcon, priorityOptions, btnPrimary, colorFor, inputCls, tint, type IconName } from './ui'
 
 export type TeamTab = 'tasks' | 'projects' | 'filters' | 'tags' | 'automations' | 'members'
 // `team` scopes a project/tag/filter/search page to that team's data.
 export type View = (
-  | { kind: 'home' } | { kind: 'today' } | { kind: 'upcoming' } | { kind: 'filters' } | { kind: 'tags' } | { kind: 'automations' } | { kind: 'projects' } | { kind: 'teams' } | { kind: 'notes'; focus?: string } | { kind: 'pomodoro' }
+  | { kind: 'home' } | { kind: 'today' } | { kind: 'upcoming' } | { kind: 'filters' } | { kind: 'tags' } | { kind: 'automations' } | { kind: 'projects' } | { kind: 'teams' } | { kind: 'notes'; focus?: string } | { kind: 'pomodoro' } | { kind: 'library' }
   | { kind: 'project'; id: string } | { kind: 'tag'; tag: string } | { kind: 'filter'; id: FilterId } | { kind: 'view'; id: string } | { kind: 'search'; q: string } | { kind: 'team'; id: string; tab?: TeamTab }
 ) & { team?: string }
 
@@ -40,18 +41,16 @@ const withTeam = (team: string | undefined, rest: string) => team
   ? <span className="inline-flex items-center gap-2">{team}<span aria-hidden className="text-white/25">·</span>{rest}</span>
   : rest
 
-export function Header({ title, sub, icon, color, children }: { title: ReactNode; sub?: ReactNode; icon?: IconName; color?: string; children?: ReactNode }) {
+export function Header({ title, sub, mark, children }: { title: ReactNode; sub?: ReactNode; mark?: string; children?: ReactNode }) {
   const slot = useContext(HeadSlot)
   if (slot === false) return children ? <div role="toolbar" aria-label="Ações da página" className="order-last mt-4 flex flex-wrap items-center justify-end gap-1">{children}</div> : null
   const head = (
-    <header className="mb-4 flex flex-wrap items-start justify-between gap-x-6 gap-y-3 px-1 sm:mb-5">
-      <div className="min-w-0">
-        <h1 className="flex items-start gap-2.5 text-[30px] leading-tight font-semibold tracking-[-0.025em] sm:text-[34px]">
-          {icon && color && <span className="page-glyph mt-1 grid size-8 shrink-0 place-items-center rounded-[10px]" style={{ '--c': color } as CSSProperties}><Icon name={icon} className="size-[18px]" /></span>}
-          <span className="min-w-0 break-words">{title}</span>
-        </h1>
-        {sub && <div className="mt-1 text-sm text-ink-2 tabular-nums">{sub}</div>}
-      </div>
+    <header className="mb-4 px-1 sm:mb-5">
+      <h1 className="flex items-start gap-3 text-[30px] leading-tight font-semibold tracking-[-0.025em] sm:text-[34px]">
+        {mark && <span aria-hidden className="mt-[0.45em] size-3.5 shrink-0 rounded-[4px]" style={{ background: mark }} />}
+        <span className="min-w-0 break-words">{title}</span>
+      </h1>
+      {sub && <div className="mt-1 text-sm text-ink-2 tabular-nums">{sub}</div>}
     </header>
   )
   const tools = children && <div role="toolbar" aria-label="Ações da página" className="flex items-center gap-0.5">{children}</div>
@@ -89,6 +88,19 @@ export function ToolMenu({ icon, label, active, stay, children }: { icon: IconNa
   )
 }
 
+export function Segmented<T extends string>({ label, value, options, onChange }: { label: string; value: T; options: [T, string, IconName][]; onChange: (v: T) => void }) {
+  return (
+    <div role="radiogroup" aria-label={label} className="ml-1 flex rounded-full border border-white/[0.08] p-0.5">
+      {options.map(([v, name, icon]) => (
+        <button key={v} type="button" role="radio" aria-checked={value === v} aria-label={name} onClick={() => onChange(v)}
+          className={`flex h-7 items-center gap-1.5 rounded-full px-2.5 text-[13px] transition-colors ${value === v ? 'bg-white/[0.1] text-white' : 'text-ink-2 hover:text-white'}`}>
+          <Icon name={icon} className="size-3.5" /><span className="max-sm:hidden">{name}</span>
+        </button>
+      ))}
+    </div>
+  )
+}
+
 export function Group({ title, count, tone, children }: { title: string; count?: number; tone?: string; children: ReactNode }) {
   return (
     <section className="[section+&]:mt-10">
@@ -111,7 +123,7 @@ export function TodayView({ ctx }: { ctx: Ctx }) {
   const minutes = [...scheduled, ...overdue].reduce((s, x) => s + (x.durationMin ?? 0), 0)
   return (
     <>
-      <Header title="Hoje" icon="today" color={PALETTE.lagoon} sub={`${scheduled.length + overdue.length} tarefas${minutes ? ` · ${fmtDuration(minutes)} planejadas` : ''}`} />
+      <Header title="Hoje" sub={`${parseISO(t).toLocaleDateString('pt-BR', { weekday: 'long', day: 'numeric', month: 'long' }).replace(/^./, c => c.toUpperCase())} · ${scheduled.length + overdue.length} tarefas${minutes ? ` · ${fmtDuration(minutes)} planejadas` : ''}`} />
       {overdue.length > 0 && <Group title="Atrasadas" count={overdue.length} tone="text-coral"><TaskList tasks={overdue} ctx={ctx} showProject /></Group>}
       <Group title="Agendadas para hoje" count={scheduled.length + due.length}>
         <TaskList tasks={[...scheduled, ...due]} ctx={ctx} showProject />
@@ -132,7 +144,7 @@ const longDay = (iso: string) => parseISO(iso).toLocaleDateString('pt-BR', { wee
 function Day({ ctx, date, isToday, count, children }: { ctx: Ctx; date: string; isToday: boolean; count: number; children?: ReactNode }) {
   const [adding, setAdding] = useState(false)
   return (
-    <section className="mb-5">
+    <section id={'day-' + date} className="mb-5 scroll-mt-4">
       <button type="button" onClick={() => setAdding(true)} aria-label={`Adicionar tarefa em ${longDay(date)}`}
         className={`group flex w-full items-center gap-2 border-b border-white/[0.08] pb-2 text-left text-sm font-semibold ${isToday ? 'text-white' : count ? 'text-white/85' : 'text-white/40 hover:text-white/70'}`}>
         {longDay(date)}
@@ -168,6 +180,8 @@ export function GhostToggle({ on, onChange }: { on: boolean; onChange: (on: bool
 }
 
 type Span = 'week' | 'month' | 'custom'
+type Layout = 'list' | 'board' | 'agenda'
+const LAYOUTS: [Layout, string, IconName][] = [['list', 'Lista', 'list'], ['board', 'Colunas', 'board'], ['agenda', 'Agenda', 'upcoming']]
 const weekOf = (d: string): [string, string] => { const s = addDays(d, -((parseISO(d).getDay() + 6) % 7)); return [s, addDays(s, 6)] }
 const monthOf = (d: string): [string, string] => { const x = parseISO(d); return [iso(new Date(x.getFullYear(), x.getMonth(), 1)), iso(new Date(x.getFullYear(), x.getMonth() + 1, 0))] }
 const SPANS: [Span, string][] = [['week', 'Semana'], ['month', 'Mês'], ['custom', 'Personalizado']]
@@ -191,12 +205,12 @@ export function UpcomingView({ ctx }: { ctx: Ctx }) {
   const label = mode === 'month' ? parseISO(range[0]).toLocaleDateString('pt-BR', { month: 'long', year: 'numeric' }) : `${fmtDay(range[0])} até ${fmtDay(range[1])}`
   const [anchor, setAnchor] = useState<HTMLButtonElement | null>(null)
   const [menu, setMenu] = useState(false)
-  const [board, setBoard] = useState(() => { try { return localStorage.getItem('upcoming-board') === '1' } catch { return false } })
+  const [layout, setLayout] = useState<Layout>(() => { try { return (localStorage.getItem('upcoming-layout') as Layout | null) ?? (localStorage.getItem('upcoming-board') === '1' ? 'board' : 'list') } catch { return 'list' } })
+  const pickLayout = (l: Layout) => { setLayout(l); try { localStorage.setItem('upcoming-layout', l) } catch { /* private mode */ } }
   const [ghosts, setGhosts] = useState(() => { try { return localStorage.getItem('upcoming-ghosts') === '1' } catch { return false } })
   const toggleGhosts = (on: boolean) => { setGhosts(on); try { localStorage.setItem('upcoming-ghosts', on ? '1' : '0') } catch { /* private mode */ } }
   const ghostList = ghosts ? projections(roots) : []
   const ghostsOn = (d: string) => ghostList.filter(x => span(x.when!)[0] === d).sort(byTime)
-  const toggleBoard = () => setBoard(b => { try { localStorage.setItem('upcoming-board', b ? '0' : '1') } catch { /* private mode */ } return !b })
   const goToday = () => setRange(mode === 'month' ? monthOf(t) : mode === 'week' ? weekOf(t) : [t, addDays(t, diffDays(range[0], range[1]))])
   const nav = 'grid size-7 place-items-center rounded-full text-white/55 hover:bg-white/[0.07] hover:text-white focus-visible:outline focus-visible:outline-2 focus-visible:outline-iris'
   const item = 'flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-sm text-white/75 hover:bg-white/[0.06] hover:text-white disabled:pointer-events-none disabled:opacity-30'
@@ -230,12 +244,9 @@ export function UpcomingView({ ctx }: { ctx: Ctx }) {
   )
   return (
     <>
-      <Header title="Em breve" icon="upcoming" color={PALETTE.iris} sub={control}>
+      <Header title="Em breve" sub={control}>
         <GhostToggle on={ghosts} onChange={toggleGhosts} />
-        <button type="button" aria-pressed={board} aria-label={board ? 'Ver em lista' : 'Ver em colunas'} title={board ? 'Ver em lista' : 'Ver em colunas'} onClick={toggleBoard}
-          className="grid size-8 place-items-center rounded-[10px] text-ink-2 transition-colors hover:bg-white/[0.07] hover:text-white">
-          <Icon name={board ? 'list' : 'board'} className="size-[17px]" />
-        </button>
+        <Segmented label="Visualização" value={layout} options={LAYOUTS} onChange={pickLayout} />
       </Header>
       {(() => {
         const dayList = (d: string) => roots.filter(x => x.when!.kind !== 'window' ? span(x.when!)[0] === d : span(x.when!)[0] === d || (d === t && span(x.when!)[0] < t)).sort(byTime)
@@ -248,7 +259,11 @@ export function UpcomingView({ ctx }: { ctx: Ctx }) {
           if (x?.when && span(x.when)[0] !== d) ctx.dispatch({ type: 'update', id, patch: { when: moveWhen(x.when, d) } })
         }
         // Same lanes as a project's board view, one per day; order inside a day stays by time.
-        if (board) return (
+        if (layout === 'agenda') return (
+          <Agenda ctx={ctx} days={shown} late={late} ghostsOn={ghostsOn}
+            windows={open(ctx.state.tasks.filter(x => !x.parentId && x.when?.kind === 'window' && span(x.when)[1] >= t && span(x.when)[0] <= range[1]))} />
+        )
+        if (layout === 'board') return (
           <Kanban cols={Object.fromEntries([...(late.length ? [['late', late.map(x => x.id)] as const] : []), ...shown.map(([d, l]) => [d, l.map(x => x.id)] as const)])} onColDrop={() => {}} onDrop={(id, d) => moveTo(id, d)}
             overlay={id => { const x = roots.find(r => r.id === id); return x && <div className="float cursor-grabbing overflow-hidden rounded-2xl py-0.5 rotate-[1.5deg] shadow-[0_24px_48px_-18px_rgba(0,0,0,.95)] ring-1 ring-iris/40"><TaskRow task={x} ctx={ctx} showProject /></div> }}>
             {(cols, over) => (
@@ -266,7 +281,7 @@ export function UpcomingView({ ctx }: { ctx: Ctx }) {
                       <KanbanCol id={d} ids={cols[d]}>
                         {col.length > 0 && <div className="space-y-1 pt-3">{col.map(x => <SortableTask key={x.id} task={x} ctx={ctx} showProject card />)}</div>}
                       </KanbanCol>
-                      {d !== 'late' && ghostsOn(d).map(x => <div key={x.id} className="pt-1"><Ghost task={x} ctx={ctx}><div className="float overflow-hidden rounded-2xl py-0.5"><TaskRow task={x} ctx={ctx} showProject /></div></Ghost></div>)}
+                      {d !== 'late' && ghostsOn(d).map(x => <div key={x.id} className="pt-1"><Ghost task={x} ctx={ctx}><div className="overflow-hidden rounded-[14px] border border-white/[0.08] bg-raised py-0.5"><TaskRow task={x} ctx={ctx} showProject /></div></Ghost></div>)}
                       {d !== 'late' && <div className="transition-opacity [@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-hover/col:opacity-100 [@media(hover:hover)]:focus-within:opacity-100">
                         <QuickAdd ctx={ctx} date={d} />
                       </div>}
@@ -280,6 +295,14 @@ export function UpcomingView({ ctx }: { ctx: Ctx }) {
         )
         return (
           <Board onDrop={moveTo}>
+            {mode === 'week' && shown.length > 1 && <nav aria-label="Dias da semana" className="mb-6 flex gap-1.5 overflow-x-auto">
+              {shown.map(([d, list]) => (
+                <button key={d} type="button" onClick={() => document.getElementById('day-' + d)?.scrollIntoView({ block: 'start', behavior: 'smooth' })} aria-label={`Ir para ${longDay(d)}, ${list.length} tarefas`}
+                  className={`flex min-h-11 min-w-[76px] flex-1 items-center justify-between gap-2 rounded-[10px] border px-2.5 text-xs transition-colors hover:border-white/20 ${d === t ? 'border-iris/60 text-white' : 'border-white/[0.08] text-ink-2'}`}>
+                  <span className="first-letter:uppercase">{WEEKDAYS[parseISO(d).getDay()]} {parseISO(d).getDate()}</span><b className="font-semibold tabular-nums">{list.length}</b>
+                </button>
+              ))}
+            </nav>}
             {late.length > 0 && <section className="mb-5">
               <h2 className="flex items-center gap-2 border-b border-white/[0.08] pb-2 text-sm font-semibold text-coral">
                 Atrasadas<span className="text-xs font-normal text-white/35 tabular-nums">{late.length}</span>
@@ -388,7 +411,7 @@ export function ProjectView({ ctx, id, onDeleted, onEdit, people, team }: { ctx:
   const pick = (w: string) => setWho(ws => ws.includes(w) ? ws.filter(x => x !== w) : [...ws, w])
   return (
     <>
-      <Header title={p.id === 'inbox' ? p.name : <NameField key={p.name} value={p.name} onSave={name => ctx.dispatch({ type: 'saveProject', project: { ...p, name } })} />} icon={projectIcon(p, ctx.state.people.length > 0)} color={p.color} sub={withTeam(team, `${roots.length - done.length} tarefa${roots.length - done.length === 1 ? '' : 's'}`)}>
+      <Header title={p.id === 'inbox' ? p.name : <NameField key={p.name} value={p.name} onSave={name => ctx.dispatch({ type: 'saveProject', project: { ...p, name } })} />} mark={p.id === 'inbox' ? undefined : p.color} sub={withTeam(team, `${roots.length - done.length} aberta${roots.length - done.length === 1 ? '' : 's'}`)}>
         <ToolMenu icon="filter" label="Filtros" active={showDone || who.length > 0} stay>
           <MenuItem checked={showDone} onClick={() => setShowDone(v => !v)}>Mostrar concluídas</MenuItem>
           {ctx.state.people.length > 0 && <>
@@ -398,11 +421,8 @@ export function ProjectView({ ctx, id, onDeleted, onEdit, people, team }: { ctx:
           </>}
           {(showDone || who.length > 0) && <><MenuSep /><MenuItem onClick={() => { setShowDone(false); setWho([]) }}>Limpar filtros</MenuItem></>}
         </ToolMenu>
-        <button type="button" aria-pressed={!!p.board} aria-label={p.board ? 'Ver em lista' : 'Ver em colunas'} title={p.board ? 'Ver em lista' : 'Ver em colunas'}
-          onClick={() => ctx.dispatch({ type: 'saveProject', project: { ...p, board: !p.board } })}
-          className="grid size-8 place-items-center rounded-[10px] text-ink-2 transition-colors hover:bg-white/[0.07] hover:text-white">
-          <Icon name={p.board ? 'list' : 'board'} className="size-[17px]" />
-        </button>
+        <Segmented label="Visualização" value={p.board ? 'board' : 'list'} options={[['list', 'Lista', 'list'], ['board', 'Quadro', 'board']]}
+          onChange={l => ctx.dispatch({ type: 'saveProject', project: { ...p, board: l === 'board' } })} />
         {(p.id !== 'inbox' || people) && <ToolMenu icon="more" label="Mais ações">
           {p.id !== 'inbox' && <MenuItem icon={<Icon name="edit" className="size-4 text-ink-3" />} onClick={onEdit}>Editar projeto</MenuItem>}
           {p.id !== 'inbox' && <MenuItem danger icon={<Icon name="trash" className="size-4 text-ink-3" />} onClick={() => confirm(`Excluir o projeto “${p.name}” e suas ${roots.length} tarefas?`) && (ctx.dispatch({ type: 'removeProject', id }), onDeleted())}>Excluir projeto</MenuItem>}
@@ -513,7 +533,7 @@ export function ProjectView({ ctx, id, onDeleted, onEdit, people, team }: { ctx:
 export function ListView({ ctx, title, tasks, icon, color, team, onDelete, onEdit }: { ctx: Ctx; title: ReactNode; tasks: Task[]; icon?: IconName; color?: string; team?: string; onDelete?: () => void; onEdit?: () => void }) {
   return (
     <>
-      <Header title={title} icon={icon} color={color} sub={withTeam(team, `${tasks.length} tarefas`)}>
+      <Header title={title} mark={icon ? color : undefined} sub={withTeam(team, `${tasks.length} tarefas`)}>
         {(onEdit || onDelete) && <ToolMenu icon="more" label="Mais ações">
           {onEdit && <MenuItem icon={<Icon name="edit" className="size-4 text-ink-3" />} onClick={onEdit}>Editar</MenuItem>}
           {onDelete && <MenuItem danger icon={<Icon name="trash" className="size-4 text-ink-3" />} onClick={onDelete}>Excluir</MenuItem>}
@@ -538,20 +558,21 @@ export function FiltersView({ ctx, wide = ctx, go }: { ctx: Ctx; wide?: Ctx; go:
   const views = ctx.state.views ?? []
   return (
     <>
-      <Header title="Visualizações" icon="filter" color={PALETTE.coral}>
+      <Header title="Visualizações">
         <button type="button" className={btnPrimary} onClick={() => go({ kind: 'view', id: 'new' })}><Icon name="plus" className="size-3.5" />Nova visualização</button>
       </Header>
       <div className="mb-10"><Group title={wide.wide ? 'Minhas visualizações' : 'Visualizações do time'} count={views.length || undefined}>
-        {views.map(v => (
-          <button key={v.id} type="button" onClick={() => go({ kind: 'view', id: v.id })} className="flex w-full items-center gap-3 border-b border-white/[0.06] py-2.5 text-left text-sm hover:bg-white/[0.015]">
-            <span style={{ color: viewColor(v, wide.state) }}><Icon name={v.layout} /></span>
-            <span className="min-w-0 flex-1">
-              <span className="block truncate text-white/85">{v.name}</span>
-              <span className="block truncate text-xs text-white/40">{describeView(v, wide.state)}</span>
-            </span>
-            <span className="text-xs text-white/35 tabular-nums">{viewTasks(v, wide.state.tasks).length}</span>
-          </button>
-        ))}
+        {views.length > 0 && <div className="grid gap-3 pt-3 sm:grid-cols-2 lg:grid-cols-3">
+          {views.map(v => (
+            <button key={v.id} type="button" onClick={() => go({ kind: 'view', id: v.id })} className="flex flex-col rounded-[14px] border border-white/[0.08] bg-raised p-4 text-left transition-colors hover:border-white/20">
+              <span className="flex items-center gap-2 text-sm font-semibold">
+                <span style={{ color: viewColor(v, wide.state) }}><Icon name={v.layout} className="size-4" /></span><span className="min-w-0 truncate">{v.name}</span>
+              </span>
+              <span className="mt-1 line-clamp-2 text-xs text-ink-2">{describeView(v, wide.state)}</span>
+              <span className="mt-auto pt-4 text-[28px] leading-none font-semibold tabular-nums">{viewTasks(v, wide.state.tasks).length}</span>
+            </button>
+          ))}
+        </div>}
         {!views.length && <p className="py-4 text-sm text-white/45">Combine projeto, pessoa, etiquetas e layout, e salve para abrir com um clique.{!wide.wide && ' Todo o time vê as visualizações criadas aqui.'}</p>}
       </Group></div>
       <div className="grid gap-x-8 md:grid-cols-2 md:[&>section]:mt-0!">
@@ -577,7 +598,7 @@ export function TagsView({ ctx, go, onNew, teams = [] }: { ctx: Ctx; go: (v: Vie
   const tags = [...new Set([...all.flatMap(t => t.tags), ...Object.keys(ctx.state.tagColors ?? {})])].sort()
   return (
     <>
-      <Header title="Etiquetas" icon="tag" color={PALETTE.saffron} sub={`${tags.length} etiqueta${tags.length === 1 ? '' : 's'}`}>
+      <Header title="Etiquetas" sub={`${tags.length} etiqueta${tags.length === 1 ? '' : 's'}`}>
         <button type="button" className={btnPrimary} onClick={onNew}><Icon name="plus" className="size-3.5" />Nova etiqueta</button>
       </Header>
       {tags.length ? tags.map(tag => linkRow(tag, open(all).filter(t => t.tags.includes(tag)).length, () => go({ kind: 'tag', tag }), 'tag', colorFor(tag), teamsOf(tag).map(teamChip)))
@@ -591,7 +612,7 @@ export function ProjectsView({ ctx, go, onNew }: { ctx: Ctx; go: (v: View) => vo
   const projects = ctx.state.projects.filter(p => p.id !== 'inbox')
   return (
     <>
-      <Header title="Meus projetos" icon="hash" color={PALETTE.iris} sub={`${projects.length} projeto${projects.length === 1 ? '' : 's'}`}>
+      <Header title="Meus projetos" sub={`${projects.length} projeto${projects.length === 1 ? '' : 's'}`}>
         <button type="button" className={btnPrimary} onClick={onNew}><Icon name="plus" className="size-3.5" />Novo projeto</button>
       </Header>
       {projects.length === 0 && <p className="py-10 text-sm text-white/45">Nenhum projeto ainda. Crie um para agrupar suas tarefas.</p>}
@@ -642,31 +663,28 @@ export function AutomationsView({ ctx }: { ctx: Ctx }) {
   })
   return (
     <>
-      <Header title="Automações" icon="bolt" color={PALETTE.saffron} sub="Regras que rodam quando uma tarefa é concluída.">
+      <Header title="Automações" sub="Regras que rodam quando uma tarefa é concluída.">
         <button type="button" className={btnPrimary} onClick={() => setEditing(blank())}><Icon name="plus" className="size-3.5" />Nova automação</button>
       </Header>
       {editing && <AutomationForm a={editing} ctx={ctx} onCancel={() => setEditing(null)} onSave={a => { dispatch({ type: 'saveAutomation', automation: a }); setEditing(null) }} />}
       {state.automations.length === 0 && !editing && <p className="text-sm text-white/40">Nenhuma automação. Crie uma para gerar tarefas de acompanhamento sozinhas.</p>}
-      <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4">
+      <div>
         {state.automations.map(a => {
           const { src, dst } = describe(a)
           return (
-            <article key={a.id} className={`flex flex-col justify-between rounded-2xl border border-white/[0.06] bg-surface p-4 ${a.enabled ? '' : 'opacity-55'}`}>
-              <div className="flex items-start gap-3">
-                <span className={`mt-0.5 grid size-8 shrink-0 place-items-center rounded-[10px] ${a.enabled ? 'bg-saffron/10 text-saffron' : 'bg-white/[0.04] text-ink-3'}`}><Icon name="bolt" /></span>
-                <div className="min-w-0 flex-1">
-                  <h3 className="text-sm font-semibold">{a.name || 'Sem nome'}</h3>
-                  <p className="mt-1 text-sm leading-relaxed text-white/60">Quando {src}, {dst}.</p>
-                  <p className="mt-1.5 text-xs text-white/35 tabular-nums">{a.runs ? `Rodou ${a.runs}×` : 'Ainda não rodou'}</p>
-                </div>
-                <Check variant="switch" color={PALETTE.lagoon} label="Ativa" checked={a.enabled} onChange={enabled => dispatch({ type: 'saveAutomation', automation: { ...a, enabled } })}>
-                  <span className="text-xs text-white/50">{a.enabled ? 'Ativa' : 'Pausada'}</span>
-                </Check>
+            <article key={a.id} className="flex flex-wrap items-center gap-x-5 gap-y-2 border-b border-white/[0.08] px-1 py-4">
+              <div className={`min-w-[240px] flex-1 ${a.enabled ? '' : 'opacity-55'}`}>
+                <h3 className="text-sm font-medium">{a.name || 'Sem nome'}</h3>
+                <p className="mt-0.5 text-[13px] leading-relaxed text-ink-2">Quando {src}, {dst}.</p>
               </div>
-              <div className="mt-3 flex justify-end gap-3 text-xs">
-                <button className="text-white/50 hover:text-white" onClick={() => setEditing(a)}>Editar</button>
-                <button className="text-white/50 hover:text-coral" onClick={() => dispatch({ type: 'removeAutomation', id: a.id })}>Excluir</button>
-              </div>
+              <span className="text-xs text-ink-3 tabular-nums">{a.runs ? `rodou ${a.runs}×` : 'ainda não rodou'}</span>
+              <span className="flex gap-3 text-xs">
+                <button type="button" className="text-ink-2 hover:text-white" onClick={() => setEditing(a)}>Editar</button>
+                <button type="button" className="text-ink-2 hover:text-coral" onClick={() => dispatch({ type: 'removeAutomation', id: a.id })}>Excluir</button>
+              </span>
+              <Check variant="switch" color={PALETTE.iris} label="Ativa" checked={a.enabled} onChange={enabled => dispatch({ type: 'saveAutomation', automation: { ...a, enabled } })}>
+                <span className="w-14 text-xs text-ink-2">{a.enabled ? 'Ativa' : 'Pausada'}</span>
+              </Check>
             </article>
           )
         })}

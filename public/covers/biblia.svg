@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 300" width="400" height="600">
+<defs>
+<linearGradient id="leather" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#4a1c22"/><stop offset=".55" stop-color="#341217"/><stop offset="1" stop-color="#21090d"/></linearGradient>
+<linearGradient id="gold" gradientUnits="userSpaceOnUse" x1="20" y1="20" x2="180" y2="280"><stop offset="0" stop-color="#f6dc9a"/><stop offset=".45" stop-color="#c99a45"/><stop offset=".7" stop-color="#f1d285"/><stop offset="1" stop-color="#a5782f"/></linearGradient>
+<radialGradient id="glow" cx=".53" cy=".34" r=".55"><stop offset="0" stop-color="#ffd98a" stop-opacity=".22"/><stop offset="1" stop-color="#ffd98a" stop-opacity="0"/></radialGradient>
+<filter id="grain" x="0" y="0" width="100%" height="100%"><feTurbulence type="fractalNoise" baseFrequency=".85" numOctaves="3" seed="7"/><feColorMatrix values="0 0 0 0 1  0 0 0 0 .9  0 0 0 0 .85  0 0 0 .11 0"/></filter>
+</defs>
+<rect width="200" height="300" fill="url(#leather)"/>
+<rect width="200" height="300" filter="url(#grain)"/>
+<rect width="200" height="300" fill="url(#glow)"/>
+<rect width="13" height="300" fill="#000" opacity=".28"/><rect x="13" width="1.2" height="300" fill="#fff" opacity=".12"/>
+<g fill="none" stroke="url(#gold)">
+<rect x="24" y="13" width="163" height="274" rx="3" stroke-width="1.6"/>
+<rect x="29" y="18" width="153" height="264" rx="2" stroke-width=".6"/>
+<path stroke-width=".9" d="M29 34q16 0 16-16M182 34q-16 0-16-16M29 266q16 0 16 16M182 266q-16 0-16 16"/>
+<path stroke-width="1" opacity=".55" d="M105.5 40v16M59 101h18M134 101h18M69 62l12 12M142 62l-12 12M69 140l12-12M142 140l-12-12"/>
+</g>
+<path fill="url(#gold)" d="M100.500 64h10l-1.500 30 22-1.500v13l-22-1.500 3 66h-13l3-66-22 1.500v-13l22 1.500z"/>
+<g fill="url(#gold)" text-anchor="middle" font-family="Georgia, 'Times New Roman', serif">
+<text x="107" y="222" font-size="31" letter-spacing="3">BÍBLIA</text>
+<text x="107" y="244" font-size="13" letter-spacing="6">SAGRADA</text>
+</g>
+<path stroke="url(#gold)" stroke-width=".8" d="M80 258h54"/>
+</svg>
