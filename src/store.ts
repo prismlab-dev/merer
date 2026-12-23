@@ -152,7 +152,8 @@ export function reducer(s: State, a: Action): State {
     }
     case 'saveAutomation': {
       const exists = s.automations.some(x => x.id === a.automation.id)
-      return { ...s, automations: exists ? s.automations.map(x => (x.id === a.automation.id ? a.automation : x)) : [...s.automations, a.automation] }
+      // runs belongs to the store: an editor draft opened earlier holds an old count.
+      return { ...s, automations: exists ? s.automations.map(x => (x.id === a.automation.id ? { ...a.automation, runs: x.runs } : x)) : [...s.automations, a.automation] }
     }
     case 'removeAutomation': return { ...s, automations: s.automations.filter(x => x.id !== a.id) }
     case 'saveNote': {

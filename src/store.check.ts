@@ -81,3 +81,13 @@ console.log('rebase ok')
   assert.ok(r.every(t => !isDone(t.status)))
   console.log('parent recount ok')
 }
+
+// Saving an automation from a stale editor draft keeps the runs that happened meanwhile.
+{
+  const au = { id: 'au', name: 'A', enabled: true, trigger: { kind: 'tag' as const, tag: 'x' }, action: { title: 'N', projectId: 'p', inDays: null, priority: 4 as const, tags: [] }, runs: 0 }
+  let st: State = { tasks: [], projects: [], people: [], automations: [au], notes: [], toast: null }
+  st = reducer(st, { type: 'saveAutomation', automation: { ...au, runs: 3 } })
+  st = reducer({ ...st, automations: [{ ...au, runs: 3 }] }, { type: 'saveAutomation', automation: { ...au, name: 'B' } })
+  assert.deepEqual([st.automations[0].name, st.automations[0].runs], ['B', 3])
+  console.log('automation runs ok')
+}
