@@ -271,6 +271,9 @@ export function matches(a: Automation, t: Task) {
   return tr.kind === 'task' ? tr.taskId === t.id : tr.kind === 'tag' ? t.tags.includes(tr.tag) : tr.projectId === t.projectId
 }
 
+/** Older MCP versions stored `when` as a bare "AAAA-MM-DD", which crashed the task panel. */
+export const fixWhen = (tasks: Task[]) => tasks.map(t => (typeof t.when === 'string' ? { ...t, when: { kind: 'date' as const, date: t.when as string } } : t))
+
 export function blankTask(p: Partial<Task> & { title: string; projectId: string }): Task {
   return {
     id: uid(), description: '', parentId: null, priority: 4, tags: [], assignees: [],

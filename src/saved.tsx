@@ -236,8 +236,9 @@ export function SavedViewPage({ id, ctx: given, ctxFor, team, back, go }: { id: 
   // Only one team's tasks here (none of your own): marking each one as the team's says nothing.
   const spaces = new Set(tasks.map(t => state.projects.find(p => p.id === t.projectId)?.team?.id))
   const ctx: Ctx = { ...given, oneTeam: spaces.size === 1 && !spaces.has(undefined), only: new Set(viewTasks(v, state.tasks, undefined, true).map(t => t.id).filter(id => !tasks.some(t => t.id === id))) }
-  const count = `${tasks.length} tarefa${tasks.length === 1 ? '' : 's'}`
   const tableTasks = v.layout === 'table' ? viewTasks(v, state.tasks, undefined, true) : tasks
+  // The table's rows count subtasks too, so its header must as well.
+  const count = `${tableTasks.length} tarefa${tableTasks.length === 1 ? '' : 's'}`
   // Projected repeats only where the table has a day for them.
   const shownDays = v.due === 'today' ? [today()] : tableDays(v.weekdays)
   const ghosts = v.layout === 'table' && v.projections ? projections(tableTasks).filter(g => shownDays.some(d => onDay(g, d))) : []

@@ -1,6 +1,6 @@
 // Run: node src/lib.check.ts
 import assert from 'node:assert/strict'
-import { dropWhen, lanes, moveWhen, nextDate, occurrences, parseQuick, stepStatus, isDone, blankTask, blankView, blockers, dateBucket, onDay, projections, tableDays, viewGroup, viewTasks, type Recurrence } from './lib.ts'
+import { fixWhen, dropWhen, lanes, moveWhen, nextDate, occurrences, parseQuick, stepStatus, isDone, blankTask, blankView, blockers, dateBucket, onDay, projections, tableDays, viewGroup, viewTasks, type Recurrence } from './lib.ts'
 
 const r = (p: Partial<Recurrence>): Recurrence => ({ every: 1, unit: 'day', weekdays: [], anchor: 'schedule', until: null, ...p })
 assert.equal(nextDate(r({ unit: 'month' }), '2026-01-31'), '2026-02-28') // clamps month end
@@ -81,3 +81,6 @@ assert.deepEqual(projections([rep]).map(t => t.when!.kind === 'date' && t.when!.
 
 // agenda: overlaps split into lanes, a free lane is reused, a later block gets the full width again
 assert.deepEqual(lanes([[600, 660], [630, 700], [660, 690], [900, 930]]), [{ lane: 0, of: 2 }, { lane: 1, of: 2 }, { lane: 0, of: 2 }, { lane: 0, of: 1 }])
+
+// a bare date string (written by older MCP versions) becomes a date When
+assert.deepEqual(fixWhen([blankTask({ title: 't', projectId: 'p', when: '2026-12-15' as never })])[0].when, { kind: 'date', date: '2026-12-15' })

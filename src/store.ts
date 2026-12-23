@@ -2,7 +2,7 @@ import { useCallback, useEffect, useReducer, useRef, useState } from 'react'
 import { supabase } from './auth'
 import {
   type Automation, type Note, type Person, type Project, type SavedView, type Task,
-  addDays, blankTask, diffDays, isDone, matches, moveWhen, nextDate, resetStatus, span, today, uid,
+  addDays, blankTask, diffDays, fixWhen, isDone, matches, moveWhen, nextDate, resetStatus, span, today, uid,
 } from './lib'
 import type { Book } from './books'
 
@@ -77,8 +77,12 @@ function updateTask(s: State, a: Extract<Action, { type: 'update' }>): State {
   const automations = s.automations.map(au => {
     if (!matches(au, prev)) return au
     const { title, projectId, inDays, priority, tags } = au.action
+    // Same id from the same version of the task, so the merge collapses two people's copies into one.
+    const prefix = `auto-${au.id}-${a.id}-${prev.completions}`
+    let id = prefix
+    for (let n = 1; tasks.some(t => t.id === id); n++) id = `${prefix}.${n}`
     created.push(blankTask({
-      title, projectId, priority, tags,
+      id, title, projectId, priority, tags,
       when: inDays === null ? null : { kind: 'date', date: addDays(today(), inDays) },
     }))
     notes.push(`${au.name} criou “${title}”`)
@@ -158,7 +162,8 @@ export function reducer(s: State, a: Action): State {
     }
     case 'saveAutomation': {
       const exists = s.automations.some(x => x.id === a.automation.id)
-      return { ...s, automations: exists ? s.automations.map(x => (x.id === a.automation.id ? a.automation : x)) : [...s.automations, a.automation] }
+      // runs belongs to the store: an editor draft opened earlier holds an old count.
+      return { ...s, automations: exists ? s.automations.map(x => (x.id === a.automation.id ? { ...a.automation, runs: x.runs } : x)) : [...s.automations, a.automation] }
     }
     case 'removeAutomation': return { ...s, automations: s.automations.filter(x => x.id !== a.id) }
     case 'saveNote': {
@@ -203,7 +208,7 @@ export function reducer(s: State, a: Action): State {
 // Delegating only happens inside teams, so personal data drops any old example people and assignees.
 const withDefaults = (raw: Partial<State>): State => {
   const s = { ...seed(), notes: [], ...raw, people: [], toast: null }
-  return { ...s, tasks: s.tasks.map(t => (t.assignees.length ? { ...t, assignees: [] } : t)) }
+  return { ...s, tasks: fixWhen(s.tasks).map(t => (t.assignees.length ? { ...t, assignees: [] } : t)) }
 }
 
 // Local cache per account renders instantly; Supabase (prism.state) is the source of truth.
@@ -285,7 +290,11 @@ export function rebase(base: Shared, local: Shared, remote: Shared): Shared {
   const projects = list(base.projects, local.projects, remote.projects)
   // A project deleted on either side takes its tasks along, including ones just added to it on the other.
   const gone = new Set([...base.projects, ...local.projects, ...remote.projects].map(p => p.id).filter(id => !projects.some(p => p.id === id)))
+  // A task both sides' automation created is one run, not two.
+  const had = new Set(base.tasks.map(t => t.id)), theirs = new Set(remote.tasks.map(t => t.id))
+  const twice = local.tasks.filter(t => !had.has(t.id) && theirs.has(t.id))
   const automations = list(base.automations, local.automations, remote.automations)
+    .map(a => ({ ...a, runs: a.runs - twice.filter(t => t.id.startsWith(`auto-${a.id}-`)).length }))
   // Subtasks finished on both sides: recount their parents like a local edit would (rolling a finished
   // recurring parent), deepest first so a parent that completes counts toward its own parent.
   let s = { tasks: list(base.tasks, local.tasks, remote.tasks).filter(t => !gone.has(t.projectId)), projects, automations, people: [], notes: [], toast: null } as State
@@ -305,7 +314,7 @@ type Profiles = Map<string, { name: string | null; photo: string | null }>
 const toTeam = (r: TeamRow, profiles: Profiles): Team => ({
   id: r.id, name: r.name, color: r.color, members: r.team_members,
   data: {
-    tasks: r.data.tasks ?? [], projects: r.data.projects ?? [], automations: r.data.automations ?? [], tagColors: r.data.tagColors, views: r.data.views, notes: [], toast: null,
+    tasks: fixWhen(r.data.tasks ?? []), projects: r.data.projects ?? [], automations: r.data.automations ?? [], tagColors: r.data.tagColors, views: r.data.views, notes: [], toast: null,
     people: r.team_members.map(m => {
       const p = profiles.get(m.email)
       return { id: m.email, name: p?.name || m.email.split('@')[0], photo: p?.photo ?? undefined }
@@ -321,10 +330,12 @@ export function useTeams(me: string) {
   const saving = useRef(new Set<string>())
   const reloadAfterSave = useRef(false)
   const saves = useRef(0) // finished saves; a load that straddles one read a stale server copy
+  const loads = useRef(0) // only the newest load applies
   const [retry, setRetry] = useState(0)
 
   const load = useCallback(async (): Promise<void> => {
     const seen = saves.current
+    const run = ++loads.current
     const [{ data, error }, who] = await Promise.all([
       supabase.from('teams').select('id, name, color, data, updated_at, team_members(email, role)').order('updated_at'),
       supabase.rpc('member_profiles'), // name + photo from the Silus profile; see supabase/member_profiles.sql
@@ -333,6 +344,7 @@ export function useTeams(me: string) {
     if (who.error) console.error(who.error)
     const profiles: Profiles = new Map((who.data ?? []).map((p: { email: string; name: string | null; photo: string | null }) => [p.email, p]))
     const rows = data as TeamRow[]
+    if (run !== loads.current) return
     if (saves.current !== seen) return load()
     // Bases are read once, out here: React may run the updater twice, and a second run that saw the
     // new server copy as its base would take this tab's stale copy for an edit and save it back over it.
@@ -355,8 +367,16 @@ export function useTeams(me: string) {
     const ch = supabase.channel('teams')
       .on('postgres_changes', { event: '*', schema: 'prism', table: 'teams' }, load)
       .on('postgres_changes', { event: '*', schema: 'prism', table: 'team_members' }, load)
-      .subscribe()
-    return () => { supabase.removeChannel(ch) }
+      // Events sent while the socket was down are not replayed: fetch again on every (re)join and on return to the tab.
+      .subscribe(status => { if (status === 'SUBSCRIBED') load() })
+    const back = () => { if (document.visibilityState === 'visible') load() }
+    document.addEventListener('visibilitychange', back)
+    window.addEventListener('online', back)
+    return () => {
+      supabase.removeChannel(ch)
+      document.removeEventListener('visibilitychange', back)
+      window.removeEventListener('online', back)
+    }
   }, [load])
 
   useEffect(() => {
