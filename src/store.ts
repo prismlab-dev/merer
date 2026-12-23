@@ -71,8 +71,12 @@ function updateTask(s: State, a: Extract<Action, { type: 'update' }>): State {
   const automations = s.automations.map(au => {
     if (!matches(au, prev)) return au
     const { title, projectId, inDays, priority, tags } = au.action
+    // Same id from the same version of the task, so the merge collapses two people's copies into one.
+    const prefix = `auto-${au.id}-${a.id}-${prev.completions}`
+    let id = prefix
+    for (let n = 1; tasks.some(t => t.id === id); n++) id = `${prefix}.${n}`
     created.push(blankTask({
-      title, projectId, priority, tags,
+      id, title, projectId, priority, tags,
       when: inDays === null ? null : { kind: 'date', date: addDays(today(), inDays) },
     }))
     notes.push(`${au.name} criou “${title}”`)
@@ -274,7 +278,11 @@ export function rebase(base: Shared, local: Shared, remote: Shared): Shared {
   const projects = list(base.projects, local.projects, remote.projects)
   // A project deleted on either side takes its tasks along, including ones just added to it on the other.
   const gone = new Set([...base.projects, ...local.projects, ...remote.projects].map(p => p.id).filter(id => !projects.some(p => p.id === id)))
+  // A task both sides' automation created is one run, not two.
+  const had = new Set(base.tasks.map(t => t.id)), theirs = new Set(remote.tasks.map(t => t.id))
+  const twice = local.tasks.filter(t => !had.has(t.id) && theirs.has(t.id))
   const automations = list(base.automations, local.automations, remote.automations)
+    .map(a => ({ ...a, runs: a.runs - twice.filter(t => t.id.startsWith(`auto-${a.id}-`)).length }))
   // Subtasks finished on both sides: recount their parents like a local edit would (rolling a finished
   // recurring parent), deepest first so a parent that completes counts toward its own parent.
   let s = { tasks: list(base.tasks, local.tasks, remote.tasks).filter(t => !gone.has(t.projectId)), projects, automations, people: [], notes: [], toast: null } as State

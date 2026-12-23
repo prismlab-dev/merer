@@ -91,3 +91,18 @@ console.log('rebase ok')
   assert.deepEqual([st.automations[0].name, st.automations[0].runs], ['B', 3])
   console.log('automation runs ok')
 }
+
+// Two people completing the same task from the same version create the automation task once.
+{
+  const t = blankTask({ id: 't', tags: ['x'] })
+  const au = { id: 'au', name: 'A', enabled: true, trigger: { kind: 'tag' as const, tag: 'x' }, action: { title: 'N', projectId: 'p', inDays: null, priority: 4 as const, tags: [] }, runs: 0 }
+  const base: State = { tasks: [t], projects: [], people: [], automations: [au], notes: [], toast: null }
+  const fin = { type: 'update' as const, id: 't', patch: { status: { kind: 'check' as const, done: true } } }
+  const one = reducer(base, fin), two = reducer(base, fin)
+  const m = rebase(base, one, two)
+  assert.deepEqual([m.tasks.length, m.automations[0].runs], [2, 1])
+  // Reopening and completing again still creates another one.
+  const again = reducer(reducer(one, { type: 'update', id: 't', patch: { status: { kind: 'check', done: false } } }), fin)
+  assert.equal(new Set(again.tasks.map(x => x.id)).size, 3)
+  console.log('automation dedupe ok')
+}
